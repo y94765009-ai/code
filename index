@@ -1,0 +1,2912 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>منشئ الدروس التفاعلية الذكي | Smart Interactive Lesson Creator</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Arabic Google Fonts: Cairo & Tajawal -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet" />
+  <!-- Real QR Code Generator Library -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+  <style>
+    body {
+      font-family: 'Cairo', 'Tajawal', sans-serif;
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; }
+    }
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased">
+
+  <!-- Main Application Mount Point -->
+  <div id="app"></div>
+
+  <!-- Toast Notifications Container -->
+  <div id="toast-container" class="fixed bottom-4 left-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 no-print"></div>
+
+  <!-- Confirmation Modal Container -->
+  <div id="confirm-modal-container"></div>
+
+  <!-- Interactive Item Modal Container (QR Viewer / Editor / Preview) -->
+  <div id="modal-container"></div>
+
+  <!-- Lightbox Image Zoom Container -->
+  <div id="lightbox-container"></div>
+
+  <!-- Optional Firebase Cloud Persistence Module -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, getDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    window.CloudSync = {
+      configured: false,
+      db: null,
+      auth: null,
+      user: null,
+      appId: typeof __app_id !== 'undefined' ? __app_id : 'smart-lesson-creator',
+      async init(onLessonsUpdate) {
+        try {
+          if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
+          const cfg = JSON.parse(__firebase_config);
+          const app = initializeApp(cfg);
+          this.auth = getAuth(app);
+          this.db = getFirestore(app);
+          this.configured = true;
+
+          // RULE 3: Authenticate FIRST before any Firestore query
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await signInWithCustomToken(this.auth, __initial_auth_token);
+          } else {
+            await signInAnonymously(this.auth);
+          }
+
+          onAuthStateChanged(this.auth, (user) => {
+            this.user = user;
+            if (user && onLessonsUpdate) {
+              // RULE 1 & RULE 2: Strict path & simple collection query
+              const colRef = collection(this.db, 'artifacts', this.appId, 'users', user.uid, 'lessons');
+              onSnapshot(
+                colRef,
+                (snap) => {
+                  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                  if (list.length > 0) {
+                    list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+                    onLessonsUpdate(list);
+                  }
+                },
+                (err) => console.warn('Firestore snapshot error:', err)
+              );
+            }
+          });
+        } catch (err) {
+          console.warn('CloudSync skipped:', err);
+        }
+      },
+      async saveLesson(lesson) {
+        if (!this.configured || !this.db || !this.user) return false;
+        const sanitized = {
+          ...lesson,
+          interactiveItems: (lesson.interactiveItems || []).map((it) => ({
+            ...it,
+            videoData: it.videoData && it.videoData.startsWith('blob:') ? '' : (it.videoData || '')
+          }))
+        };
+        await setDoc(doc(this.db, 'artifacts', this.appId, 'users', this.user.uid, 'lessons', lesson.id), sanitized);
+        if (lesson.status === 'published') {
+          await setDoc(doc(this.db, 'artifacts', this.appId, 'public', 'data', 'lessons', lesson.id), sanitized);
+        }
+        return true;
+      },
+      async fetchPublicLesson(lessonId) {
+        if (!this.configured || !this.db || !this.user) return null;
+        const snap = await getDoc(doc(this.db, 'artifacts', this.appId, 'public', 'data', 'lessons', lessonId));
+        return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      },
+      async deleteLesson(lessonId) {
+        if (!this.configured || !this.db || !this.user) return;
+        await deleteDoc(doc(this.db, 'artifacts', this.appId, 'users', this.user.uid, 'lessons', lessonId));
+        await deleteDoc(doc(this.db, 'artifacts', this.appId, 'public', 'data', 'lessons', lessonId));
+      }
+    };
+
+    if (window.onCloudSyncModuleLoaded) {
+      window.onCloudSyncModuleLoaded();
+    }
+  </script>
+
+  <!-- Main Application Logic -->
+  <script>
+    // =========================================================================
+    // 1. CONSTANTS & DEFAULT SOCIAL STUDIES DEMO LESSON
+    // =========================================================================
+    const GRADES = ['الصف الأول الإعدادي', 'الصف الثاني الإعدادي', 'الصف الثالث الإعدادي'];
+    const SEMESTERS = ['الفصل الدراسي الأول', 'الفصل الدراسي الثاني'];
+    const SUBJECTS = [
+      'الدراسات الاجتماعية', 'العلوم', 'الرياضيات', 'اللغة العربية',
+      'اللغة الإنجليزية', 'تكنولوجيا المعلومات', 'التربية الدينية'
+    ];
+
+    const DEFAULT_COLOR_MAP = {
+      yellow: 'text',
+      green: 'image',
+      cyan: 'video',
+      magenta: 'multimedia',
+      pink: 'multimedia',
+      blue: 'video',
+      red: 'text',
+      lightGray: 'text'
+    };
+
+    const HIGHLIGHT_COLORS_META = {
+      yellow: { label: 'الأصفر', bg: '#FEF08A', border: '#EAB308', text: '#854D0E' },
+      green: { label: 'الأخضر', bg: '#BBF7D0', border: '#22C55E', text: '#166534' },
+      cyan: { label: 'الأزرق السماوي', bg: '#A5F3FC', border: '#06B6D4', text: '#155E75' },
+      magenta: { label: 'الوردي / البنفسجي', bg: '#F5D0FE', border: '#D946EF', text: '#86198F' },
+      pink: { label: 'الوردي', bg: '#FBCFE8', border: '#EC4899', text: '#9D174D' },
+      blue: { label: 'الأزرق', bg: '#BFDBFE', border: '#3B82F6', text: '#1E40AF' },
+      red: { label: 'الأحمر', bg: '#FECACA', border: '#EF4444', text: '#991B1B' },
+      lightGray: { label: 'الرمادي', bg: '#E2E8F0', border: '#94A3B8', text: '#334155' }
+    };
+
+    const CONTENT_TYPES = {
+      text: { label: 'محتوى نصي', short: 'نصي' },
+      image: { label: 'محتوى مصور', short: 'مصور' },
+      video: { label: 'محتوى فيديو', short: 'فيديو' },
+      multimedia: { label: 'متعدد الوسائط', short: 'متعدد' }
+    };
+
+    const ACTIVITY_TYPES = [
+      { id: 'mcq', label: 'اختيار من متعدد' },
+      { id: 'true_false', label: 'صواب وخطأ' },
+      { id: 'matching', label: 'توصيل ومطابقة' },
+      { id: 'ordering', label: 'ترتيب الأحداث أو الخطوات' },
+      { id: 'critical', label: 'التفكير الناقد' },
+      { id: 'inference', label: 'الاستنتاج والتفسير' },
+      { id: 'problem_solving', label: 'حل المشكلات' },
+      { id: 'creative', label: 'التفكير الإبداعي' }
+    ];
+
+    const DEMO_COVER_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360">
+        <defs>
+          <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#1E3A8A"/>
+            <stop offset="50%" stop-color="#4338CA"/>
+            <stop offset="100%" stop-color="#7C3AED"/>
+          </linearGradient>
+        </defs>
+        <rect width="800" height="360" fill="url(#g)"/>
+        <circle cx="645" cy="180" r="105" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.35)" stroke-width="3"/>
+        <ellipse cx="645" cy="180" rx="52" ry="105" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
+        <line x1="540" y1="180" x2="750" y2="180" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
+        <polygon points="645,95 658,155 645,145 632,155" fill="#FBBF24"/>
+        <polygon points="645,265 658,205 645,215 632,205" fill="#38BDF8"/>
+        <circle cx="645" cy="180" r="10" fill="#FFFFFF"/>
+        <text x="55" y="155" fill="#FFFFFF" font-family="sans-serif" font-size="38" font-weight="bold">موقع وطننا العربي وأهميته</text>
+        <text x="55" y="205" fill="#E0E7FF" font-family="sans-serif" font-size="21">الدراسات الاجتماعية • الصف الثاني الإعدادي • درس تفاعلي تجريبي</text>
+      </svg>
+    `);
+
+    const DEMO_SOCIAL_DIAGRAM_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+        <rect width="640" height="360" rx="16" fill="#F8FAFC"/>
+        <text x="320" y="36" text-anchor="middle" fill="#1E293B" font-family="sans-serif" font-size="19" font-weight="bold">الممرات المائية الاستراتيجية في الوطن العربي</text>
+        <rect x="40" y="65" width="560" height="245" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="2"/>
+        <rect x="65" y="90" width="235" height="82" rx="12" fill="#FFFFFF" stroke="#6366F1" stroke-width="2"/>
+        <text x="182" y="122" text-anchor="middle" fill="#312E81" font-family="sans-serif" font-size="16" font-weight="bold">قناة السويس (مصر)</text>
+        <text x="182" y="148" text-anchor="middle" fill="#475569" font-family="sans-serif" font-size="12">تصل البحر المتوسط بالبحر الأحمر</text>
+        <rect x="340" y="90" width="235" height="82" rx="12" fill="#FFFFFF" stroke="#06B6D4" stroke-width="2"/>
+        <text x="457" y="122" text-anchor="middle" fill="#155E75" font-family="sans-serif" font-size="16" font-weight="bold">مضيق هرمز</text>
+        <text x="457" y="148" text-anchor="middle" fill="#475569" font-family="sans-serif" font-size="12">يصل الخليج العربي بخليج عُمان</text>
+        <rect x="65" y="198" width="235" height="82" rx="12" fill="#FFFFFF" stroke="#10B981" stroke-width="2"/>
+        <text x="182" y="230" text-anchor="middle" fill="#065F46" font-family="sans-serif" font-size="16" font-weight="bold">مضيق جبل طارق</text>
+        <text x="182" y="256" text-anchor="middle" fill="#475569" font-family="sans-serif" font-size="12">يصل البحر المتوسط بالمحيط الأطلنطي</text>
+        <rect x="340" y="198" width="235" height="82" rx="12" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="2"/>
+        <text x="457" y="230" text-anchor="middle" fill="#5B21B6" font-family="sans-serif" font-size="16" font-weight="bold">مضيق باب المندب</text>
+        <text x="457" y="256" text-anchor="middle" fill="#475569" font-family="sans-serif" font-size="12">يصل البحر الأحمر بخليج عدن (إشراف عربي خالص)</text>
+        <text x="320" y="338" text-anchor="middle" fill="#64748B" font-family="sans-serif" font-size="13">يتحكم الوطن العربي في 4 ممرات مائية عالمية زادت من أهميته الاقتصادية والاستراتيجية</text>
+      </svg>
+    `);
+
+    const SAMPLE_WORD_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p>
+          <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+          <w:r><w:t>عصر بناة الأهرام (الدولة القديمة)</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:r><w:t xml:space="preserve">يُطلق المؤرخون على عصر الدولة القديمة في تاريخ مصر الفرعونية اسم عصر بناة الأهرام، وذلك بسبب: </w:t></w:r>
+          <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>كثرة ما شيده ملوكها من أهرامات ضخمة </w:t></w:r>
+          <w:r><w:rPr><w:highlight w:val="yellow"/><w:b/></w:rPr><w:t>امتدت من الفيوم جنوبًا حتى الجيزة شمالًا</w:t></w:r>
+          <w:r><w:t xml:space="preserve">. ويُلاحظ أن </w:t></w:r>
+          <w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>النص العريض أو الملون بدون تظليل</w:t></w:r>
+          <w:r><w:t xml:space="preserve"> لا يُعد جزءًا مظللًا ويظل في متن الدرس كما هو.</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+          <w:r><w:t>أولًا: الملك زوسر والهرم المدرج</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:r><w:t xml:space="preserve">يُعد الملك زوسر مؤسس الأسرة الثالثة وأول من غيّر أسلوب العمارة للمقابر الملكية، ولمشاهدة تفاصيل بنائه: </w:t></w:r>
+          <w:r><w:rPr><w:highlight w:val="green"/></w:rPr><w:t>صورة الهرم المدرج بسقارة الذي أشرف على بنائه الوزير إيمحتب</w:t></w:r>
+          <w:r><w:t xml:space="preserve"> حيث يتكون من ست مصاطب شُيدت فوق بعضها.</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+          <w:r><w:t>ثانيًا: أهرامات الجيزة</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:r><w:t xml:space="preserve">شيد ملوك الأسرة الرابعة (خوفو وخفرع ومنكاورع) أهرامات الجيزة الخالدة. استكشف عظمة الهندسة المصرية عبر: </w:t></w:r>
+          <w:r><w:rPr><w:highlight w:val="cyan"/></w:rPr><w:t>فيديو وثائقي عن بناء الهرم الأكبر وتمثال أبو الهول</w:t></w:r>
+          <w:r><w:t xml:space="preserve"> ثم قارن بين أعمال الملك سنفرو والملك خفرع.</w:t></w:r>
+        </w:p>
+      </w:body>
+    </w:document>`;
+
+    function createDemoLesson() {
+      return {
+        id: 'demo-social-studies-lesson',
+        isDemo: true,
+        status: 'published',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        title: 'موقع وطننا العربي وأهميته (درس تجريبي)',
+        subject: 'الدراسات الاجتماعية',
+        grade: 'الصف الثاني الإعدادي',
+        semester: 'الفصل الدراسي الأول',
+        unit: 'الوحدة الأولى: وطننا العربي (مكان واحد وطبيعة متنوعة)',
+        teacherName: 'أ. محمود الشريف',
+        objectives: [
+          'تحديد الموقع الجغرافي والفلكي للوطن العربي بالنسبة لقارات العالم.',
+          'استنتاج الأهمية الحضارية والدينية والاقتصادية والاستراتيجية لموقع الوطن العربي.',
+          'التعرف على أهم الممرات المائية التي يتحكم فيها الوطن العربي.'
+        ],
+        intro: 'يجمعنا وطن عربي واحد يمتد في قلب العالم القديم، يربطه مكان واحد ولغة واحدة وتاريخ مشترك. في هذا الدرس التفاعلي سنستكشف أسرار موقع وطننا العربي وأهميته العالمية عبر رموز الاستجابة السريعة!',
+        summary: 'يتوسط الوطن العربي قارات العالم القديم (آسيا وإفريقيا وأوروبا)، ويطل على مسطحات مائية هامة، ويتحكم في أربعة ممرات مائية استراتيجية (قناة السويس، ومضيق هرمز، ومضيق باب المندب، ومضيق جبل طارق)، مما أكسبه أهمية حضارية ودينية واقتصادية واستراتيجية كبرى.',
+        coverImage: DEMO_COVER_SVG,
+        qrSize: 'medium',
+        qrMode: 'auto',
+        customBaseUrl: '',
+        colorMap: { ...DEFAULT_COLOR_MAP },
+        sourceFileName: 'موقع_وطننا_العربي_وأهميته.docx',
+        blocks: [
+          { id: 'blk-1', type: 'heading', level: 2, segments: [{ type: 'text', text: 'أولًا: الموقع الجغرافي للوطن العربي' }] },
+          {
+            id: 'blk-2',
+            type: 'paragraph',
+            segments: [
+              { type: 'text', text: 'يقع الوطن العربي في قلب قارات العالم القديم، حيث تمتد أراضيه بين قارتي آسيا وإفريقيا، ويطل على محيطين عظيمين وثلاثة بحار رئيسية. وللتعرف على تفاصيل الحدود والموقع الجغرافي: ' },
+              { type: 'qr', itemId: 'qr-demo-1' },
+              { type: 'text', text: ' وقد ساعدت هذه الحدود الطبيعية على احتفاظ الوطن العربي بشخصيته العربية المميزة.' }
+            ]
+          },
+          { id: 'blk-3', type: 'heading', level: 2, segments: [{ type: 'text', text: 'ثانيًا: الممرات المائية الاستراتيجية' }] },
+          {
+            id: 'blk-4',
+            type: 'paragraph',
+            segments: [
+              { type: 'text', text: 'يتحكم الوطن العربي في أربعة ممرات مائية هامة تُعد شرايين التجارة العالمية، ويمكنك استكشاف مخططها التوضيحي من خلال: ' },
+              { type: 'qr', itemId: 'qr-demo-2' },
+              { type: 'text', text: ' مما زاد من أهميته الاقتصادية والاستراتيجية وقت السلم والحرب.' }
+            ]
+          },
+          { id: 'blk-5', type: 'heading', level: 2, segments: [{ type: 'text', text: 'ثالثًا: الأهمية الحضارية والدينية والاقتصادية' }] },
+          {
+            id: 'blk-6',
+            type: 'paragraph',
+            segments: [
+              { type: 'text', text: 'لموقع الوطن العربي قيمة كبرى تجمع بين الجوانب الحضارية والدينية والاقتصادية. استكشف أبرز مظاهر هذه الأهمية عبر: ' },
+              { type: 'qr', itemId: 'qr-demo-3' },
+              { type: 'text', text: ' وناقش مع زملائك كيف نحافظ على موارد وطننا العربي.' }
+            ]
+          }
+        ],
+        interactiveItems: [
+          {
+            id: 'qr-demo-1',
+            index: 1,
+            originalText: 'يطل الوطن العربي على المحيط الهندي والمحيط الأطلنطي، والبحر المتوسط والبحر الأحمر والبحر العربي',
+            highlightColor: 'yellow',
+            locationLabel: 'الفقرة 2',
+            title: 'المسطحات المائية والحدود الطبيعية',
+            promptLabel: 'امسح الرمز لتكتشف حدود الوطن العربي',
+            contentType: 'text',
+            textContent: '• المحيطات التي يطل عليها الوطن العربي: المحيط الأطلنطي غربًا، والمحيط الهندي جنوبًا.\n• البحار الرئيسية: البحر المتوسط شمالًا، والبحر الأحمر، والبحر العربي.\n• الخلجان: الخليج العربي، وخليج عُمان، وخليج عدن.',
+            explanation: 'تُعرف الحدود التي تفصل الوطن العربي عن غيره (مثل الجبال والبحار والصحاري) بالحدود الطبيعية، وقد ساعدت على اتصاله بالعالم الخارجي وفي الوقت نفسه حافظت على هويته.',
+            examples: 'مثال: تحد الوطن العربي شمالًا جبال طوروس والبحر المتوسط، وشرقًا الخليج العربي وخليج عُمان والبحر العربي.',
+            imageData: '',
+            imageTitle: '',
+            imageDescription: '',
+            videoData: '',
+            videoName: '',
+            hostedMediaUrl: '',
+            externalMediaUrl: ''
+          },
+          {
+            id: 'qr-demo-2',
+            index: 2,
+            originalText: 'المخطط التوضيحي للممرات المائية الأربع: قناة السويس، مضيق هرمز، مضيق باب المندب، مضيق جبل طارق',
+            highlightColor: 'green',
+            locationLabel: 'الفقرة 4',
+            title: 'مخطط الممرات المائية الاستراتيجية',
+            promptLabel: 'امسح الرمز لمشاهدة مخطط الممرات المائية',
+            contentType: 'image',
+            textContent: 'المخطط التوضيحي للممرات المائية الاستراتيجية في الوطن العربي',
+            explanation: '',
+            examples: '',
+            imageData: DEMO_SOCIAL_DIAGRAM_SVG,
+            imageTitle: 'الممرات المائية التي يتحكم فيها الوطن العربي',
+            imageDescription: 'لاحظ أن مضيق باب المندب يُشرف عليه اليمن وجيبوتي، لذا يُعد ممرًا عربيًا خالصًا، بينما تُعد قناة السويس أهم ممر ملاحي عالمي وتقع بالكامل داخل الأراضي المصرية.',
+            videoData: '',
+            videoName: '',
+            hostedMediaUrl: '',
+            externalMediaUrl: ''
+          },
+          {
+            id: 'qr-demo-3',
+            index: 3,
+            originalText: 'الأهمية الحضارية (الحضارة المصرية القديمة وبلاد العراق) والدينية (مهد الديانات السماوية الثلاث) والاقتصادية (البترول والغاز الطبيعي)',
+            highlightColor: 'magenta',
+            locationLabel: 'الفقرة 6',
+            title: 'الأهمية الحضارية والدينية والاقتصادية',
+            promptLabel: 'امسح الرمز لاستكشاف أهمية الوطن العربي',
+            contentType: 'multimedia',
+            textContent: '1. الأهمية الحضارية: قامت على أرضه أقدم الحضارات مثل الحضارة المصرية القديمة (الفرعونية)، وحضارة بلاد العراق القديم، وحضارات بلاد الشام واليمن.\n2. الأهمية الدينية: مهد الديانات السماوية الثلاث (اليهودية والمسيحية والإسلام)، ويضم أماكن مقدسة مثل الكعبة المشرفة والمسجد الأقصى وكنيسة المهد.\n3. الأهمية الاقتصادية: تنوع موارده الاقتصادية، ووجود البترول والغاز الطبيعي على أرضه، وتحكمه في طرق التجارة العالمية.',
+            explanation: 'الأهمية الاستراتيجية تعني: الأهمية وقت الحروب والأزمات والسلم معًا، وقد جعلت الوطن العربي محط أنظار العالم عبر التاريخ.',
+            examples: 'تطبيق: فسر سبب تنوع الموارد الاقتصادية في الوطن العربي؟ بسبب تنوع الأقاليم المناخية والحياة النباتية والتكوينات الجيولوجية فيه.',
+            imageData: DEMO_SOCIAL_DIAGRAM_SVG,
+            imageTitle: 'دور الممرات المائية في تعزيز الأهمية الاقتصادية',
+            imageDescription: 'تحكم الوطن العربي في هذه الممرات جعله حلقة وصل رئيسية بين الشرق والغرب.',
+            videoData: '',
+            videoName: '',
+            hostedMediaUrl: '',
+            externalMediaUrl: ''
+          }
+        ],
+        activities: [
+          {
+            id: 'act-1',
+            type: 'mcq',
+            question: 'أي من الممرات المائية التالية يقع تحت إشراف عربي خالص؟',
+            options: ['مضيق جبل طارق', 'مضيق هرمز', 'مضيق باب المندب', 'البحر المتوسط'],
+            correctIndex: 2,
+            feedback: 'أحسنت! مضيق باب المندب تُشرف عليه دولتان عربيتان هما اليمن وجيبوتي، لذا يُعد ممرًا عربيًا خالصًا.'
+          },
+          {
+            id: 'act-2',
+            type: 'true_false',
+            question: 'تصل قناة السويس بين البحر الأحمر والبحر المتوسط، وتقع بالكامل داخل الأراضي المصرية.',
+            correctBool: true,
+            feedback: 'إجابة صحيحة! قناة السويس شريان ملاحي عالمي يربط البحرين الأحمر والمتوسط وتُشرف عليه مصر.'
+          },
+          {
+            id: 'act-3',
+            type: 'inference',
+            question: 'بم تفسر: تنوع الموارد الاقتصادية في الوطن العربي؟',
+            modelAnswer: 'بسبب تنوع الأقاليم المناخية، والحياة النباتية، والتكوينات الجيولوجية على أرض الوطن العربي.',
+            feedback: 'ممتاز! امتداد الوطن العربي عبر عدة دوائر عرض أدى إلى تنوع المناخ وبالتالي تنوع المحاصيل والموارد.'
+          }
+        ]
+      };
+    }
+
+    // =========================================================================
+    // 2. APPLICATION STATE & HELPERS
+    // =========================================================================
+    const state = {
+      lessons: [createDemoLesson()],
+      viewMode: 'dashboard', // 'dashboard' | 'editor' | 'student'
+      activeLessonId: null,
+      publicStudentLesson: null,
+      standaloneItemId: null,
+      searchQuery: '',
+      filterGrade: 'all',
+      // Editor state
+      activeTab: 'metadata',
+      isParsingDocx: false,
+      editingItemId: null,
+      previewItemId: null,
+      videoUploadProgress: 0,
+      mediaLinkStatus: {},
+      previewDevice: 'desktop',
+      selectedAITypes: ['mcq', 'true_false', 'problem_solving'],
+      isGeneratingAI: false,
+      pendingAIActivities: [],
+      isSaving: false,
+      // Student state
+      fontScale: 1,
+      activeSectionIdx: 0,
+      openedItemId: null,
+      visitedQRs: {},
+      completedActs: {},
+      lessonFinished: false
+    };
+
+    function esc(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const styles = type === 'error'
+        ? 'bg-red-50/95 border-red-200 text-red-900'
+        : type === 'warning'
+        ? 'bg-amber-50/95 border-amber-200 text-amber-900'
+        : 'bg-white/95 border-indigo-200 text-slate-800';
+      el.className = `flex items-start gap-3 p-4 rounded-xl shadow-lg border backdrop-blur-md transition-all ${styles}`;
+      el.innerHTML = `
+        <span class="font-bold text-sm mt-0.5">${type === 'error' ? '⚠️' : '✅'}</span>
+        <div class="flex-1 text-sm font-medium leading-relaxed">${esc(message)}</div>
+        <button class="text-slate-400 hover:text-slate-600 font-bold text-xs" onclick="this.parentElement.remove()">✕</button>
+      `;
+      container.appendChild(el);
+      setTimeout(() => { if (el.parentElement) el.remove(); }, 4500);
+    }
+
+    function showConfirm(title, message, confirmLabel, onConfirm) {
+      const container = document.getElementById('confirm-modal-container');
+      container.innerHTML = `
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4" onclick="closeConfirm()">
+          <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-100" onclick="event.stopPropagation()">
+            <h3 class="text-lg font-bold text-slate-900 mb-2">${esc(title)}</h3>
+            <p class="text-slate-600 text-sm leading-relaxed mb-6">${esc(message)}</p>
+            <div class="flex items-center justify-end gap-3">
+              <button onclick="closeConfirm()" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100">إلغاء</button>
+              <button id="confirm-yes-btn" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-red-600 text-white hover:bg-red-700 shadow-sm">${esc(confirmLabel || 'تأكيد')}</button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('confirm-yes-btn').onclick = () => {
+        closeConfirm();
+        onConfirm();
+      };
+    }
+
+    function closeConfirm() {
+      const container = document.getElementById('confirm-modal-container');
+      if (container) container.innerHTML = '';
+    }
+
+    function copyTextToClipboard(text, successMsg = 'تم النسخ بنجاح!') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg);
+      } catch (e) {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => showToast(successMsg));
+        }
+      }
+      document.body.removeChild(ta);
+    }
+
+    // =========================================================================
+    // 3. PURE-JS ZIP & DOCX (WordprocessingML) PARSER
+    // =========================================================================
+    async function unzipDocx(arrayBuffer) {
+      const view = new DataView(arrayBuffer);
+      const bytes = new Uint8Array(arrayBuffer);
+      const decoder = new TextDecoder('utf-8');
+
+      let eocdOffset = -1;
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+          eocdOffset = i;
+          break;
+        }
+      }
+      if (eocdOffset === -1) throw new Error('الملف غير صالح أو ليس ملف DOCX قياسيًا.');
+
+      const totalEntries = view.getUint16(eocdOffset + 10, true);
+      let cdOffset = view.getUint32(eocdOffset + 16, true);
+      const files = {};
+
+      for (let i = 0; i < totalEntries; i++) {
+        if (view.getUint32(cdOffset, true) !== 0x02014b50) break;
+        const compressionMethod = view.getUint16(cdOffset + 10, true);
+        const compressedSize = view.getUint32(cdOffset + 20, true);
+        const fileNameLen = view.getUint16(cdOffset + 28, true);
+        const extraLen = view.getUint16(cdOffset + 30, true);
+        const commentLen = view.getUint16(cdOffset + 32, true);
+        const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+
+        const fileName = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + fileNameLen));
+        cdOffset += 46 + fileNameLen + extraLen + commentLen;
+
+        if (
+          fileName === 'word/document.xml' ||
+          fileName === 'word/_rels/document.xml.rels' ||
+          fileName.startsWith('word/media/')
+        ) {
+          const lFileNameLen = view.getUint16(localHeaderOffset + 26, true);
+          const lExtraLen = view.getUint16(localHeaderOffset + 28, true);
+          const dataStart = localHeaderOffset + 30 + lFileNameLen + lExtraLen;
+          const compressedData = bytes.subarray(dataStart, dataStart + compressedSize);
+
+          let uncompressed;
+          if (compressionMethod === 0) {
+            uncompressed = compressedData;
+          } else if (compressionMethod === 8) {
+            if (typeof DecompressionStream === 'undefined') {
+              throw new Error('متصفحك لا يدعم فك ضغط ملفات DOCX. يُرجى استخدام Chrome أو Edge أو Safari حديث.');
+            }
+            const ds = new DecompressionStream('deflate-raw');
+            const writer = ds.writable.getWriter();
+            writer.write(compressedData);
+            writer.close();
+            const response = new Response(ds.readable);
+            uncompressed = new Uint8Array(await response.arrayBuffer());
+          } else {
+            continue;
+          }
+
+          if (fileName.endsWith('.xml') || fileName.endsWith('.rels')) {
+            files[fileName] = decoder.decode(uncompressed);
+          } else {
+            files[fileName] = uncompressed;
+          }
+        }
+      }
+      return files;
+    }
+
+    function bytesToDataUrl(uint8Array, fileName) {
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < uint8Array.length; i += chunkSize) {
+        binary += String.fromCharCode.apply(null, uint8Array.subarray(i, i + chunkSize));
+      }
+      const ext = (fileName.split('.').pop() || 'png').toLowerCase();
+      const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+        : ext === 'webp' ? 'image/webp'
+        : ext === 'gif' ? 'image/gif'
+        : 'image/png';
+      return `data:${mime};base64,${btoa(binary)}`;
+    }
+
+    function parseWordXml(documentXml, relsXml = '', mediaFiles = {}, colorMap = DEFAULT_COLOR_MAP) {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(documentXml, 'application/xml');
+      if (xmlDoc.getElementsByTagName('parsererror').length > 0) {
+        throw new Error('تعذر قراءة بنية XML داخل ملف Word.');
+      }
+
+      const relMap = {};
+      if (relsXml) {
+        const relsDoc = parser.parseFromString(relsXml, 'application/xml');
+        const rels = relsDoc.getElementsByTagName('Relationship');
+        for (let i = 0; i < rels.length; i++) {
+          const id = rels[i].getAttribute('Id');
+          const target = rels[i].getAttribute('Target');
+          if (id && target) relMap[id] = target;
+        }
+      }
+
+      const getLocalName = (node) => (node.localName || node.nodeName.split(':').pop());
+      const findChild = (parent, name) => {
+        for (let i = 0; i < parent.childNodes.length; i++) {
+          if (getLocalName(parent.childNodes[i]) === name) return parent.childNodes[i];
+        }
+        return null;
+      };
+      const findAttr = (el, attrLocalName) => {
+        if (!el || !el.attributes) return null;
+        for (let i = 0; i < el.attributes.length; i++) {
+          const a = el.attributes[i];
+          if (a.localName === attrLocalName || a.name.endsWith(':' + attrLocalName) || a.name === attrLocalName) {
+            return a.value;
+          }
+        }
+        return null;
+      };
+
+      const body = xmlDoc.getElementsByTagNameNS('*', 'body')[0] || xmlDoc.getElementsByTagName('w:body')[0];
+      if (!body) throw new Error('لم يتم العثور على محتوى داخل ملف Word.');
+
+      const blocks = [];
+      const interactiveItems = [];
+      let paragraphCounter = 0;
+
+      const extractRunText = (runEl) => {
+        let text = '';
+        for (let i = 0; i < runEl.childNodes.length; i++) {
+          const ch = runEl.childNodes[i];
+          const ln = getLocalName(ch);
+          if (ln === 't') text += ch.textContent || '';
+          else if (ln === 'tab') text += '   ';
+          else if (ln === 'br') text += '\n';
+        }
+        return text;
+      };
+
+      const extractRunImage = (runEl) => {
+        const blips = runEl.getElementsByTagNameNS('*', 'blip');
+        if (blips.length > 0) {
+          const embedId = findAttr(blips[0], 'embed');
+          if (embedId && relMap[embedId]) {
+            const mediaPath = relMap[embedId].startsWith('word/')
+              ? relMap[embedId]
+              : `word/${relMap[embedId].replace(/^\//, '')}`;
+            if (mediaFiles[mediaPath]) return bytesToDataUrl(mediaFiles[mediaPath], mediaPath);
+          }
+        }
+        return null;
+      };
+
+      const processParagraph = (pEl) => {
+        paragraphCounter++;
+        const pPr = findChild(pEl, 'pPr');
+        let blockType = 'paragraph';
+        let headingLevel = 0;
+        let isListItem = false;
+
+        if (pPr) {
+          const pStyle = findChild(pPr, 'pStyle');
+          const styleVal = (findAttr(pStyle, 'val') || '').toLowerCase();
+          if (styleVal.includes('heading1') || styleVal === 'title' || styleVal === '1') {
+            blockType = 'heading'; headingLevel = 1;
+          } else if (styleVal.includes('heading2') || styleVal === 'subtitle' || styleVal === '2') {
+            blockType = 'heading'; headingLevel = 2;
+          } else if (styleVal.includes('heading3') || styleVal === '3') {
+            blockType = 'heading'; headingLevel = 3;
+          }
+          if (findChild(pPr, 'numPr')) {
+            isListItem = true;
+            if (blockType === 'paragraph') blockType = 'list-item';
+          }
+        }
+
+        const segments = [];
+        let activeHighlight = null;
+
+        const flushHighlight = () => {
+          if (!activeHighlight) return;
+          const combinedText = activeHighlight.textParts.join('').trim();
+          if (combinedText) {
+            const idx = interactiveItems.length + 1;
+            const itemId = `qr-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+            const mappedType = colorMap[activeHighlight.color] || 'text';
+            interactiveItems.push({
+              id: itemId,
+              index: idx,
+              originalText: combinedText,
+              highlightColor: activeHighlight.color,
+              locationLabel: blockType === 'heading' ? `عنوان (${paragraphCounter})` : `الفقرة ${paragraphCounter}`,
+              title: combinedText.length > 48 ? `${combinedText.slice(0, 48)}...` : combinedText,
+              promptLabel: 'امسح الرمز لتكتشف المزيد',
+              contentType: mappedType,
+              textContent: combinedText,
+              explanation: '',
+              examples: '',
+              imageData: '',
+              imageTitle: '',
+              imageDescription: '',
+              videoData: '',
+              videoName: '',
+              hostedMediaUrl: '',
+              externalMediaUrl: ''
+            });
+            segments.push({ type: 'qr', itemId });
+          }
+          activeHighlight = null;
+        };
+
+        const handleRun = (rEl) => {
+          const embeddedImg = extractRunImage(rEl);
+          if (embeddedImg) {
+            flushHighlight();
+            segments.push({ type: 'image', src: embeddedImg });
+          }
+
+          const txt = extractRunText(rEl);
+          if (!txt) return;
+
+          const rPr = findChild(rEl, 'rPr');
+          let highlightColor = null;
+          let isBold = false;
+          let isItalic = false;
+          let isUnderline = false;
+
+          if (rPr) {
+            const hlEl = findChild(rPr, 'highlight');
+            if (hlEl) {
+              const val = findAttr(hlEl, 'val');
+              if (val && val !== 'none') highlightColor = val;
+            }
+            const bEl = findChild(rPr, 'b');
+            if (bEl && findAttr(bEl, 'val') !== '0' && findAttr(bEl, 'val') !== 'false') isBold = true;
+            const iEl = findChild(rPr, 'i');
+            if (iEl && findAttr(iEl, 'val') !== '0' && findAttr(iEl, 'val') !== 'false') isItalic = true;
+            const uEl = findChild(rPr, 'u');
+            if (uEl && findAttr(uEl, 'val') !== 'none') isUnderline = true;
+          }
+
+          if (highlightColor) {
+            if (activeHighlight && activeHighlight.color === highlightColor) {
+              activeHighlight.textParts.push(txt);
+            } else {
+              flushHighlight();
+              activeHighlight = { color: highlightColor, textParts: [txt] };
+            }
+          } else if (activeHighlight && /^\s+$/.test(txt)) {
+            activeHighlight.textParts.push(txt);
+          } else {
+            flushHighlight();
+            segments.push({ type: 'text', text: txt, bold: isBold, italic: isItalic, underline: isUnderline });
+          }
+        };
+
+        for (let i = 0; i < pEl.childNodes.length; i++) {
+          const child = pEl.childNodes[i];
+          const ln = getLocalName(child);
+          if (ln === 'r') handleRun(child);
+          else if (ln === 'hyperlink' || ln === 'ins' || ln === 'smartTag') {
+            for (let j = 0; j < child.childNodes.length; j++) {
+              if (getLocalName(child.childNodes[j]) === 'r') handleRun(child.childNodes[j]);
+            }
+          }
+        }
+        flushHighlight();
+
+        if (segments.length > 0) {
+          blocks.push({
+            id: `blk-${Date.now()}-${blocks.length}-${Math.random().toString(36).slice(2, 5)}`,
+            type: blockType,
+            level: headingLevel || undefined,
+            isListItem,
+            segments
+          });
+        }
+      };
+
+      const processTable = (tblEl) => {
+        const rows = [];
+        for (let i = 0; i < tblEl.childNodes.length; i++) {
+          const tr = tblEl.childNodes[i];
+          if (getLocalName(tr) !== 'tr') continue;
+          const cells = [];
+          for (let j = 0; j < tr.childNodes.length; j++) {
+            const tc = tr.childNodes[j];
+            if (getLocalName(tc) !== 'tc') continue;
+            const cellTexts = [];
+            for (let k = 0; k < tc.childNodes.length; k++) {
+              if (getLocalName(tc.childNodes[k]) === 'p') cellTexts.push(tc.childNodes[k].textContent || '');
+            }
+            cells.push(cellTexts.join(' ').trim());
+          }
+          if (cells.length > 0) rows.push(cells);
+        }
+        if (rows.length > 0) {
+          blocks.push({ id: `tbl-${Date.now()}-${blocks.length}`, type: 'table', rows });
+        }
+      };
+
+      for (let i = 0; i < body.childNodes.length; i++) {
+        const node = body.childNodes[i];
+        const ln = getLocalName(node);
+        if (ln === 'p') processParagraph(node);
+        else if (ln === 'tbl') processTable(node);
+      }
+
+      return { blocks, interactiveItems };
+    }
+
+    // =========================================================================
+    // 4. QR CODE & MEDIA UPLOAD HELPERS
+    // =========================================================================
+    function isSandboxHost() {
+      const host = window.location.hostname || '';
+      const origin = window.location.origin || '';
+      return (
+        !host ||
+        origin === 'null' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.includes('usercontent.goog') ||
+        host.includes('googleusercontent.com') ||
+        host.includes('webcontainer')
+      );
+    }
+
+    function buildPublicUrl(lessonId, itemId = null, customBaseUrl = '') {
+      let base = '';
+      const trimmed = (customBaseUrl || '').trim();
+      if (trimmed) {
+        base = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+        base = base.replace(/\/+$/, '');
+      } else {
+        const hasValidOrigin = window.location.origin && window.location.origin !== 'null' && /^https?:\/\//i.test(window.location.origin);
+        const origin = hasValidOrigin ? window.location.origin.replace(/\/+$/, '') : 'https://your-school-domain.com';
+        const rawPath = window.location.pathname || '/';
+        const isCleanPath = rawPath.startsWith('/') && !rawPath.includes('http');
+        const safePath = isCleanPath && rawPath !== '/' ? rawPath.replace(/\/+$/, '') : '';
+        base = `${origin}${safePath}`;
+      }
+      const params = new URLSearchParams();
+      params.set('lesson', lessonId);
+      if (itemId) params.set('item', itemId);
+      return `${base}/?${params.toString()}`;
+    }
+
+    function buildQRPayload(lesson, item = null, qrMode = 'auto', customBaseUrl = '') {
+      const hasCustomDomain = Boolean((customBaseUrl || '').trim());
+      const useDirectText = qrMode === 'text' || (qrMode === 'auto' && isSandboxHost() && !hasCustomDomain);
+
+      if (!useDirectText) {
+        return buildPublicUrl(lesson.id, item ? item.id : null, customBaseUrl);
+      }
+
+      if (item) {
+        const type = item.contentType || 'text';
+        const directMediaUrl = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
+        if (directMediaUrl && (type === 'image' || type === 'video' || type === 'multimedia')) {
+          return /^https?:\/\//i.test(directMediaUrl) ? directMediaUrl : `https://${directMediaUrl}`;
+        }
+
+        const lines = [
+          `📚 ${lesson.title || 'درس تفاعلي'}`,
+          `🔹 ${item.title || `عنصر تفاعلي #${item.index}`}`
+        ];
+
+        if (type === 'text' || type === 'multimedia') {
+          const bodyText = item.textContent !== undefined && item.textContent !== '' ? item.textContent : (item.originalText || '');
+          if (bodyText) lines.push(bodyText);
+          if (item.explanation) lines.push(`💡 ${item.explanation}`);
+          if (item.examples) lines.push(`📝 ${item.examples}`);
+        }
+        if (type === 'image' || type === 'multimedia') {
+          if (item.imageTitle) lines.push(`🖼️ ${item.imageTitle}`);
+          if (item.imageDescription) lines.push(item.imageDescription);
+        }
+        if (type === 'video' || type === 'multimedia') {
+          if (item.videoName) lines.push(`🎬 فيديو: ${item.videoName}`);
+        }
+        if (lines.length === 2 && item.originalText) {
+          lines.push(item.originalText);
+        }
+        const combined = lines.filter(Boolean).join('\n');
+        return combined.length > 380 ? `${combined.slice(0, 377)}...` : combined;
+      }
+
+      const masterLines = [
+        `📚 ${lesson.title || 'درس تفاعلي'}`,
+        [lesson.subject, lesson.grade, lesson.unit].filter(Boolean).join(' • '),
+        lesson.intro || '',
+        `📌 عدد الرموز التفاعلية: ${(lesson.interactiveItems || []).length}`
+      ].filter(Boolean);
+      const masterCombined = masterLines.join('\n');
+      return masterCombined.length > 380 ? `${masterCombined.slice(0, 377)}...` : masterCombined;
+    }
+
+    function renderAllQRCodes() {
+      document.querySelectorAll('img[data-qr-value]').forEach((img) => {
+        const val = img.getAttribute('data-qr-value') || 'https://smart-lesson.edu';
+        const size = parseInt(img.getAttribute('data-qr-size') || '130', 10);
+        const fallback = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(val)}`;
+
+        if (window.QRCode && typeof window.QRCode.toDataURL === 'function') {
+          window.QRCode.toDataURL(
+            val,
+            {
+              width: Math.max(size * 2, 260),
+              margin: 2,
+              errorCorrectionLevel: val.length > 160 ? 'L' : 'M',
+              color: { dark: '#1E1B4B', light: '#FFFFFF' }
+            },
+            (err, url) => {
+              img.src = (!err && url) ? url : fallback;
+            }
+          );
+        } else {
+          img.src = fallback;
+        }
+      });
+    }
+
+    async function downloadQRPng(urlValue, filename = 'qr-code.png') {
+      if (window.QRCode && typeof window.QRCode.toDataURL === 'function') {
+        const dataUrl = await window.QRCode.toDataURL(urlValue, {
+          width: 512,
+          margin: 2,
+          errorCorrectionLevel: (urlValue || '').length > 160 ? 'L' : 'M',
+          color: { dark: '#1E1B4B', light: '#FFFFFF' }
+        });
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } else {
+        window.open(`https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=8&data=${encodeURIComponent(urlValue || '')}`, '_blank');
+      }
+    }
+
+    function compressImageFile(file, maxWidth = 1100, quality = 0.82) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', quality));
+          };
+          img.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+          img.src = ev.target.result;
+        };
+        reader.onerror = () => reject(new Error('حدث خطأ أثناء تحميل الصورة.'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function uploadMediaToPublicHost(file) {
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
+        if (res.ok) {
+          const json = await res.json();
+          const rawUrl = json?.data?.url;
+          if (rawUrl) return rawUrl.replace(/^http:\/\//i, 'https://').replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+        }
+      } catch (e) {}
+      try {
+        const fd2 = new FormData();
+        fd2.append('files[]', file);
+        const res2 = await fetch('https://uguu.se/upload', { method: 'POST', body: fd2 });
+        if (res2.ok) {
+          const json2 = await res2.json();
+          const directUrl = json2?.files?.[0]?.url;
+          if (directUrl) return directUrl.replace(/^http:\/\//i, 'https://');
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    // =========================================================================
+    // 5. STANDALONE HTML EXPORT (FOR GOOGLE SITES / GITHUB PAGES)
+    // =========================================================================
+    function buildStandaloneLessonHtml(lesson) {
+      const safeLessonJson = JSON.stringify({
+        items: lesson.interactiveItems || [],
+        activities: lesson.activities || []
+      }).replace(/<\/script>/gi, '<\\/script>');
+
+      const objectivesHtml = (lesson.objectives || []).filter(Boolean).map((o, idx) =>
+        `<li style="display:flex;gap:10px;align-items:flex-start;background:#f8fafc;padding:10px 14px;border-radius:12px;border:1px solid #e2e8f0;margin-bottom:8px;">
+          <span style="background:#4f46e5;color:#fff;width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:bold;flex-shrink:0;">${idx + 1}</span>
+          <span>${esc(o)}</span>
+        </li>`
+      ).join('');
+
+      const blocksHtml = (lesson.blocks || []).map((block) => {
+        if (block.type === 'table') {
+          const rows = (block.rows || []).map((r, ri) =>
+            `<tr style="background:${ri === 0 ? '#eef2ff' : '#fff'};font-weight:${ri === 0 ? 'bold' : 'normal'};">${r.map((c) => `<td style="border:1px solid #cbd5e1;padding:8px 12px;">${esc(c)}</td>`).join('')}</tr>`
+          ).join('');
+          return `<div style="overflow-x:auto;margin:16px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;"><tbody>${rows}</tbody></table></div>`;
+        }
+        const tag = block.type === 'heading' ? (block.level === 1 ? 'h2' : 'h3') : 'p';
+        const style = block.type === 'heading'
+          ? 'color:#1e1b4b;font-weight:800;font-size:20px;border-right:4px solid #4f46e5;padding-right:12px;margin:22px 0 10px;'
+          : 'color:#1e293b;line-height:1.95;font-size:16px;margin:12px 0;';
+
+        const segs = (block.segments || []).map((seg) => {
+          if (seg.type === 'text') {
+            let t = esc(seg.text);
+            if (seg.bold) t = `<strong>${t}</strong>`;
+            if (seg.italic) t = `<em>${t}</em>`;
+            if (seg.underline) t = `<u>${t}</u>`;
+            return t;
+          }
+          if (seg.type === 'image' && seg.src) {
+            return `<img src="${seg.src}" alt="صورة تعليمية" style="display:block;max-width:100%;max-height:340px;margin:14px auto;border-radius:14px;border:1px solid #e2e8f0;" />`;
+          }
+          if (seg.type === 'qr') {
+            const item = (lesson.interactiveItems || []).find((i) => i.id === seg.itemId);
+            if (!item) return '';
+            const payload = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+            const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=6&data=${encodeURIComponent(payload)}`;
+            return `<span onclick="openQrModal('${esc(item.id)}')" style="display:inline-flex;align-items:center;gap:12px;background:linear-gradient(135deg,#eef2ff,#faf5ff);border:2px solid #a5b4fc;border-radius:16px;padding:10px 14px;margin:8px 6px;cursor:pointer;vertical-align:middle;">
+              <img src="${qrImgUrl}" alt="QR Code" style="width:92px;height:92px;border-radius:10px;background:#fff;padding:4px;border:1px solid #e0e7ff;" />
+              <span style="display:flex;flex-direction:column;gap:4px;text-align:right;max-width:200px;">
+                <span style="font-size:11px;font-weight:bold;color:#4338ca;background:#e0e7ff;padding:2px 8px;border-radius:999px;width:fit-content;">عنصر تفاعلي #${item.index}</span>
+                <strong style="font-size:13px;color:#0f172a;">${esc(item.promptLabel || 'امسح الرمز أو اضغط هنا')}</strong>
+                <span style="font-size:11px;color:#7c3aed;text-decoration:underline;">اضغط لفتح المحتوى التفاعلي</span>
+              </span>
+            </span>`;
+          }
+          return '';
+        }).join('');
+        return `<${tag} style="${style}">${segs}</${tag}>`;
+      }).join('');
+
+      return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${esc(lesson.title)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;padding:16px;font-family:'Cairo',sans-serif;background:#f8fafc;color:#0f172a;direction:rtl}
+    .container{max-width:880px;margin:0 auto;background:#fff;border-radius:24px;border:1px solid #e0e7ff;box-shadow:0 10px 30px rgba(15,23,42,0.05);overflow:hidden}
+    .hero{background:linear-gradient(135deg,#1d4ed8,#4338ca,#7c3aed);color:#fff;padding:28px 24px}
+    .badge{display:inline-block;background:rgba(255,255,255,0.18);padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;margin-left:6px;margin-bottom:8px}
+    .section{padding:24px;border-bottom:1px solid #f1f5f9}
+    .box-intro{background:#eef2ff;border:1px solid #c7d2fe;border-radius:16px;padding:16px;line-height:1.8}
+    .act-card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:16px;margin-bottom:14px}
+    .opt-btn{display:block;width:100%;text-align:right;padding:10px 14px;margin:6px 0;border-radius:10px;border:1px solid #cbd5e1;background:#fff;font-family:inherit;font-size:14px;font-weight:600;cursor:pointer}
+    .opt-btn:hover{border-color:#4f46e5;background:#eef2ff}
+    .modal-bg{display:none;position:fixed;inset:0;background:rgba(15,23,42,0.65);z-index:999;align-items:center;justify-content:center;padding:16px}
+    .modal-card{background:#fff;max-width:620px;width:100%;border-radius:22px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,0.25);max-height:88vh;display:flex;flex-direction:column}
+    .modal-head{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center}
+    .modal-body{padding:20px;overflow-y:auto;line-height:1.85}
+  </style>
+</head>
+<body>
+  <div class="container">
+    ${lesson.coverImage ? `<img src="${lesson.coverImage}" alt="${esc(lesson.title)}" style="width:100%;max-height:280px;object-fit:cover;display:block;" />` : ''}
+    <div class="hero">
+      <div>
+        <span class="badge">${esc(lesson.subject)}</span>
+        <span class="badge">${esc(lesson.grade)}</span>
+        ${lesson.semester ? `<span class="badge">${esc(lesson.semester)}</span>` : ''}
+      </div>
+      <h1 style="margin:8px 0 4px;font-size:26px;font-weight:800;">${esc(lesson.title)}</h1>
+      ${lesson.teacherName ? `<p style="margin:0;font-size:13px;opacity:0.9;">إعداد: ${esc(lesson.teacherName)}</p>` : ''}
+    </div>
+    ${lesson.intro || objectivesHtml ? `<div class="section">${lesson.intro ? `<div class="box-intro"><strong style="color:#3730a3;display:block;margin-bottom:6px;">مقدمة تمهيدية:</strong>${esc(lesson.intro)}</div>` : ''}${objectivesHtml ? `<h3 style="margin:18px 0 10px;font-size:17px;">الأهداف التعليمية للدرس:</h3><ul style="list-style:none;padding:0;margin:0;">${objectivesHtml}</ul>` : ''}</div>` : ''}
+    <div class="section"><h2 style="margin-top:0;font-size:19px;color:#312e81;">محتوى الدرس التفاعلي</h2>${blocksHtml || '<p>لا يوجد محتوى نصي.</p>'}</div>
+    <div id="activities-root" class="section" style="display:none;"><h2 style="margin-top:0;font-size:19px;color:#312e81;">الأنشطة والتقويم التفاعلي</h2><div id="activities-list"></div></div>
+    ${lesson.summary ? `<div class="section" style="background:#f8fafc;"><h3 style="margin-top:0;color:#4f46e5;">ملخص الدرس</h3><p style="line-height:1.9;margin-bottom:0;">${esc(lesson.summary)}</p></div>` : ''}
+  </div>
+  <div id="qr-modal" class="modal-bg" onclick="closeQrModal()"><div class="modal-card" onclick="event.stopPropagation()"><div class="modal-head"><strong id="m-title" style="font-size:17px;"></strong><button onclick="closeQrModal()" style="background:rgba(255,255,255,0.2);border:none;color:#fff;padding:6px 12px;border-radius:10px;cursor:pointer;font-family:inherit;font-weight:bold;">إغلاق ✕</button></div><div id="m-body" class="modal-body"></div></div></div>
+  <script>
+    var LESSON_DATA = ${safeLessonJson};
+    function openQrModal(id) {
+      var item = (LESSON_DATA.items || []).find(function(x){ return x.id === id; });
+      if (!item) return;
+      document.getElementById('m-title').textContent = 'عنصر تفاعلي #' + item.index + ' • ' + (item.title || '');
+      var html = '';
+      if (item.textContent) html += '<div style="background:#eef2ff;padding:14px;border-radius:14px;margin-bottom:12px;white-space:pre-line;">' + item.textContent + '</div>';
+      if (item.explanation) html += '<div style="background:#fffbeb;padding:14px;border-radius:14px;margin-bottom:12px;border:1px solid #fde68a;"><strong>شرح مبسط:</strong><br/>' + item.explanation + '</div>';
+      if (item.examples) html += '<div style="background:#ecfdf5;padding:14px;border-radius:14px;margin-bottom:12px;border:1px solid #a7f3d0;"><strong>أمثلة تطبيقية:</strong><br/>' + item.examples + '</div>';
+      var imgSrc = item.imageData || item.hostedMediaUrl || '';
+      if (imgSrc && (item.contentType === 'image' || item.contentType === 'multimedia')) {
+        html += '<div style="text-align:center;margin:12px 0;"><img src="' + imgSrc + '" style="max-width:100%;max-height:320px;border-radius:14px;border:1px solid #e2e8f0;" />';
+        if (item.imageTitle) html += '<div style="font-weight:bold;margin-top:6px;">' + item.imageTitle + '</div>';
+        if (item.imageDescription) html += '<div style="font-size:13px;color:#475569;">' + item.imageDescription + '</div>';
+        html += '</div>';
+      }
+      var vidSrc = item.videoData || item.hostedMediaUrl || item.externalMediaUrl || '';
+      if (vidSrc && (item.contentType === 'video' || item.contentType === 'multimedia')) {
+        if (/youtube\\.com|youtu\\.be/i.test(vidSrc)) {
+          html += '<p><a href="' + vidSrc + '" target="_blank" rel="noreferrer" style="display:inline-block;background:#0891b2;color:#fff;padding:10px 16px;border-radius:12px;text-decoration:none;font-weight:bold;">▶ مشاهدة الفيديو التعليمي</a></p>';
+        } else {
+          html += '<video src="' + vidSrc + '" controls playsinline style="width:100%;max-height:320px;border-radius:14px;background:#000;"></video>';
+        }
+      }
+      document.getElementById('m-body').innerHTML = html || '<p>لا يوجد محتوى إضافي.</p>';
+      document.getElementById('qr-modal').style.display = 'flex';
+    }
+    function closeQrModal() { document.getElementById('qr-modal').style.display = 'none'; }
+    (function renderActivities() {
+      var acts = LESSON_DATA.activities || [];
+      if (!acts.length) return;
+      document.getElementById('activities-root').style.display = 'block';
+      var list = document.getElementById('activities-list');
+      acts.forEach(function(act, idx) {
+        var card = document.createElement('div');
+        card.className = 'act-card';
+        var q = document.createElement('div');
+        q.style.fontWeight = 'bold'; q.style.marginBottom = '10px';
+        q.textContent = (idx + 1) + '. ' + act.question;
+        card.appendChild(q);
+        var fb = document.createElement('div');
+        fb.style.display = 'none'; fb.style.marginTop = '10px'; fb.style.padding = '10px 14px'; fb.style.borderRadius = '10px'; fb.style.fontSize = '13px';
+        if (act.type === 'mcq' && Array.isArray(act.options)) {
+          act.options.forEach(function(opt, oIdx) {
+            var btn = document.createElement('button');
+            btn.className = 'opt-btn'; btn.textContent = opt;
+            btn.onclick = function() {
+              var ok = oIdx === act.correctIndex;
+              fb.style.display = 'block'; fb.style.background = ok ? '#dcfce7' : '#fef3c7'; fb.style.color = ok ? '#166534' : '#92400e';
+              fb.textContent = (ok ? 'أحسنت! ' : 'حاول مرة أخرى: ') + (act.feedback || '');
+            };
+            card.appendChild(btn);
+          });
+        } else if (act.type === 'true_false') {
+          [true, false].forEach(function(val) {
+            var btn = document.createElement('button');
+            btn.className = 'opt-btn'; btn.textContent = val ? 'عبارة صحيحة ✓' : 'عبارة خاطئة ✗';
+            btn.onclick = function() {
+              var ok = val === act.correctBool;
+              fb.style.display = 'block'; fb.style.background = ok ? '#dcfce7' : '#fef3c7'; fb.style.color = ok ? '#166534' : '#92400e';
+              fb.textContent = (ok ? 'إجابة صحيحة! ' : 'إجابة غير صحيحة: ') + (act.feedback || '');
+            };
+            card.appendChild(btn);
+          });
+        } else {
+          var showBtn = document.createElement('button');
+          showBtn.className = 'opt-btn'; showBtn.style.background = '#4f46e5'; showBtn.style.color = '#fff'; showBtn.style.width = 'auto';
+          showBtn.textContent = 'عرض الإجابة النموذجية والتغذية الراجعة';
+          showBtn.onclick = function() {
+            fb.style.display = 'block'; fb.style.background = '#eef2ff'; fb.style.color = '#1e1b4b';
+            fb.textContent = (act.modelAnswer ? 'الإجابة النموذجية: ' + act.modelAnswer + ' — ' : '') + (act.feedback || '');
+          };
+          card.appendChild(showBtn);
+        }
+        card.appendChild(fb);
+        list.appendChild(card);
+      });
+    })();
+  <\/script>
+</body>
+</html>`;
+    }
+
+    // =========================================================================
+    // 6. GEMINI AI ACTIVITY GENERATOR
+    // =========================================================================
+    async function generateAIActivities(lesson, selectedTypes) {
+      const lessonTextSummary = [
+        `العنوان: ${lesson.title}`,
+        `المادة: ${lesson.subject} - ${lesson.grade}`,
+        `الأهداف: ${(lesson.objectives || []).join('، ')}`,
+        `المحتوى:`,
+        ...(lesson.blocks || []).map((b) =>
+          b.type === 'table'
+            ? (b.rows || []).map((r) => r.join(' | ')).join('\n')
+            : (b.segments || []).map((s) => (s.type === 'text' ? s.text : '')).join('')
+        ),
+        `العناصر التفاعلية:`,
+        ...(lesson.interactiveItems || []).map((it) => `${it.title}: ${it.textContent || it.originalText}`)
+      ].join('\n').slice(0, 6000);
+
+      const typesArabic = selectedTypes.map((id) => ACTIVITY_TYPES.find((t) => t.id === id)?.label || id).join('، ');
+      const systemPrompt = `أنت خبير تصميم تعليمي ومطور مناهج للمرحلة الإعدادية في العالم العربي. قم بتوليد أنشطة وتقويمات تفاعلية باللغة العربية الفصحى المبسطة مناسبة لطلاب المرحلة الإعدادية ومرتبطة بمحتوى الدرس. لكل نشاط قدم تغذية راجعة فورية مشجعة.`;
+      const userQuery = `بناءً على الدرس التالي، أنشئ ${Math.max(selectedTypes.length, 3)} أنشطة تفاعلية متنوعة تغطي الأنواع المطلوبة (${typesArabic}):\n${lessonTextSummary}\n\nالتزم ببنية JSON بدقة: للنوع mcq ضع 4 خيارات في options وحدد correctIndex (0 إلى 3). للنوع true_false حدد correctBool. للنوع matching ضع pairs كمصفوفة {left, right}. للنوع ordering ضع steps كمصفوفة مرتبة. للأنواع المفتوحة ضع modelAnswer.`;
+
+      const payload = {
+        contents: [{ parts: [{ text: userQuery }] }],
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                type: { type: 'STRING' },
+                question: { type: 'STRING' },
+                options: { type: 'ARRAY', items: { type: 'STRING' } },
+                correctIndex: { type: 'INTEGER' },
+                correctBool: { type: 'BOOLEAN' },
+                pairs: {
+                  type: 'ARRAY',
+                  items: { type: 'OBJECT', properties: { left: { type: 'STRING' }, right: { type: 'STRING' } } }
+                },
+                steps: { type: 'ARRAY', items: { type: 'STRING' } },
+                modelAnswer: { type: 'STRING' },
+                feedback: { type: 'STRING' }
+              },
+              required: ['type', 'question', 'feedback']
+            }
+          }
+        }
+      };
+
+      const apiKey = '';
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+      let lastError = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const result = await response.json();
+          const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!rawText) throw new Error('لم يتم استلام استجابة من الذكاء الاصطناعي.');
+          const parsed = JSON.parse(rawText);
+          return parsed.map((item, idx) => ({ ...item, id: `ai-act-${Date.now()}-${idx}` }));
+        } catch (err) {
+          lastError = err;
+          await new Promise((r) => setTimeout(r, Math.pow(2, attempt) * 1000));
+        }
+      }
+      throw lastError || new Error('تعذر توليد الأنشطة حاليًا.');
+    }
+
+    // =========================================================================
+    // 7. CRUD & WORKFLOW ACTIONS
+    // =========================================================================
+    function getActiveLesson() {
+      return state.lessons.find((l) => l.id === state.activeLessonId) || null;
+    }
+
+    function updateLesson(updated) {
+      state.lessons = state.lessons.map((l) => (l.id === updated.id ? updated : l));
+    }
+
+    function updateLessonField(field, value) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      lesson[field] = value;
+      lesson.updatedAt = new Date().toISOString();
+    }
+
+    function handleCreateLesson() {
+      const newId = `lesson-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const newLesson = {
+        id: newId,
+        status: 'draft',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        title: 'درس تفاعلي جديد',
+        subject: 'الدراسات الاجتماعية',
+        grade: 'الصف الأول الإعدادي',
+        semester: 'الفصل الدراسي الأول',
+        unit: '',
+        teacherName: '',
+        objectives: [''],
+        intro: '',
+        summary: '',
+        coverImage: '',
+        qrSize: 'medium',
+        qrMode: 'auto',
+        customBaseUrl: '',
+        colorMap: { ...DEFAULT_COLOR_MAP },
+        blocks: [],
+        interactiveItems: [],
+        activities: []
+      };
+      state.lessons.unshift(newLesson);
+      state.activeLessonId = newId;
+      state.activeTab = 'metadata';
+      state.viewMode = 'editor';
+      render();
+    }
+
+    function handleDuplicateLesson(id) {
+      const src = state.lessons.find((l) => l.id === id);
+      if (!src) return;
+      const copyId = `lesson-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const copy = {
+        ...JSON.parse(JSON.stringify(src)),
+        id: copyId,
+        isDemo: false,
+        status: 'draft',
+        title: `${src.title} (نسخة)`,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      state.lessons.unshift(copy);
+      if (window.CloudSync && window.CloudSync.configured) {
+        window.CloudSync.saveLesson(copy).catch(() => {});
+      }
+      showToast('تم إنشاء نسخة جديدة من الدرس.');
+      render();
+    }
+
+    function handleDeleteLesson(id) {
+      const target = state.lessons.find((l) => l.id === id);
+      if (!target) return;
+      showConfirm(
+        'حذف الدرس نهائيًا',
+        `هل أنت متأكد من رغبتك في حذف الدرس «${target.title}»؟ لا يمكن التراجع عن هذه العملية.`,
+        'نعم، احذف الدرس',
+        async () => {
+          state.lessons = state.lessons.filter((l) => l.id !== id);
+          if (window.CloudSync && window.CloudSync.configured) {
+            try { await window.CloudSync.deleteLesson(id); } catch (e) {}
+          }
+          showToast('تم حذف الدرس بنجاح.');
+          render();
+        }
+      );
+    }
+
+    async function persistActiveLesson(publishNow = false) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      state.isSaving = true;
+      if (publishNow) lesson.status = 'published';
+      lesson.updatedAt = new Date().toISOString();
+      render();
+
+      if (window.CloudSync && window.CloudSync.configured) {
+        try {
+          await window.CloudSync.saveLesson(lesson);
+        } catch (err) {
+          state.isSaving = false;
+          showToast('تم الحفظ محليًا، ولكن تجاوز حجم الوسائط الحد المسموح في السحابة.', 'warning');
+          render();
+          return;
+        }
+      }
+      state.isSaving = false;
+      if (publishNow) state.activeTab = 'publish';
+      showToast(publishNow ? 'تم نشر الدرس بنجاح! أصبح جاهزًا للمشاركة مع الطلاب.' : 'تم حفظ المسودة بنجاح.');
+      render();
+    }
+
+    async function processDocxFile(file) {
+      const lesson = getActiveLesson();
+      if (!lesson || !file) return;
+      if (!file.name.toLowerCase().endsWith('.docx')) {
+        showToast('يُرجى رفع ملف Microsoft Word بصيغة DOCX فقط.', 'error');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('حجم ملف Word يجب ألا يتجاوز 15 ميجابايت.', 'error');
+        return;
+      }
+      state.isParsingDocx = true;
+      render();
+      try {
+        const buffer = await file.arrayBuffer();
+        const extracted = await unzipDocx(buffer);
+        if (!extracted['word/document.xml']) throw new Error('لم يتم العثور على مستند word/document.xml داخل الملف.');
+        const { blocks, interactiveItems } = parseWordXml(
+          extracted['word/document.xml'],
+          extracted['word/_rels/document.xml.rels'] || '',
+          extracted,
+          lesson.colorMap || DEFAULT_COLOR_MAP
+        );
+        lesson.sourceFileName = file.name;
+        lesson.blocks = blocks;
+        lesson.interactiveItems = interactiveItems;
+        lesson.updatedAt = new Date().toISOString();
+        state.isParsingDocx = false;
+        if (interactiveItems.length > 0) {
+          showToast(`تم تحليل الملف بنجاح! تم استخراج ${interactiveItems.length} جزءًا مظللًا وتحويلها لعناصر تفاعلية.`);
+          state.activeTab = 'items';
+        } else {
+          showToast('تم استيراد نص الدرس بنجاح، ولكن لم يتم العثور على أجزاء مظللة داخل الملف.', 'warning');
+        }
+        render();
+      } catch (err) {
+        state.isParsingDocx = false;
+        showToast(err.message || 'حدث خطأ أثناء تحليل ملف Word.', 'error');
+        render();
+      }
+    }
+
+    function handleTestSampleWordXml() {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      try {
+        const { blocks, interactiveItems } = parseWordXml(SAMPLE_WORD_XML, '', {}, lesson.colorMap || DEFAULT_COLOR_MAP);
+        if (lesson.title === 'درس تفاعلي جديد') lesson.title = 'عصر بناة الأهرام (الدولة القديمة)';
+        lesson.subject = 'الدراسات الاجتماعية';
+        lesson.sourceFileName = 'نموذج_عصر_بناة_الأهرام.docx';
+        lesson.blocks = blocks;
+        lesson.interactiveItems = interactiveItems;
+        lesson.updatedAt = new Date().toISOString();
+        showToast(`تم تحليل النموذج بنجاح واستخراج ${interactiveItems.length} أجزاء مظللة!`);
+        state.activeTab = 'items';
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function updateInteractiveItem(itemId, patch, shouldRender = true) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const item = (lesson.interactiveItems || []).find((i) => i.id === itemId);
+      if (!item) return;
+      Object.assign(item, patch);
+      lesson.updatedAt = new Date().toISOString();
+      if (shouldRender) render();
+    }
+
+    async function handleItemImageUpload(itemId, file) {
+      if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        showToast('الصيغ المدعومة للصور هي JPG وJPEG وPNG وWEBP فقط.', 'error');
+        return;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        showToast('حجم الصورة يجب ألا يتجاوز 6 ميجابايت.', 'error');
+        return;
+      }
+      try {
+        const compressed = await compressImageFile(file, 1000, 0.8);
+        updateInteractiveItem(itemId, { imageData: compressed, hostedMediaUrl: '' }, false);
+        state.mediaLinkStatus[itemId] = 'uploading';
+        render();
+        showToast('تم رفع الصورة. جارٍ ربطها برابط QR مباشر للهاتف...');
+
+        const publicMediaUrl = await uploadMediaToPublicHost(file);
+        if (publicMediaUrl) {
+          updateInteractiveItem(itemId, { hostedMediaUrl: publicMediaUrl }, false);
+          state.mediaLinkStatus[itemId] = 'ready';
+          showToast('تم ربط الصورة برابط QR مباشر! يمكنك مسح الرمز بهاتفك الآن.');
+        } else {
+          state.mediaLinkStatus[itemId] = 'error';
+        }
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function handleItemVideoUpload(itemId, file) {
+      if (!file) return;
+      if (!['video/mp4', 'video/webm'].includes(file.type)) {
+        showToast('الصيغ المدعومة للفيديو هي MP4 وWebM فقط.', 'error');
+        return;
+      }
+      if (file.size > 40 * 1024 * 1024) {
+        showToast('حجم الفيديو يجب ألا يتجاوز 40 ميجابايت.', 'error');
+        return;
+      }
+      state.videoUploadProgress = 20;
+      render();
+      const reader = new FileReader();
+      reader.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          state.videoUploadProgress = Math.min(95, Math.round((ev.loaded / ev.total) * 100));
+          const bar = document.getElementById('video-progress-bar');
+          if (bar) bar.style.width = state.videoUploadProgress + '%';
+        }
+      };
+      reader.onload = async () => {
+        const isSmallEnough = file.size < 650 * 1024;
+        const videoUrl = isSmallEnough ? reader.result : URL.createObjectURL(file);
+        updateInteractiveItem(itemId, { videoData: videoUrl, videoName: file.name, hostedMediaUrl: '' }, false);
+        state.videoUploadProgress = 0;
+        state.mediaLinkStatus[itemId] = 'uploading';
+        render();
+        showToast('تم تحميل الفيديو. جارٍ توليد رابط QR مباشر للهاتف...');
+
+        const publicMediaUrl = await uploadMediaToPublicHost(file);
+        if (publicMediaUrl) {
+          updateInteractiveItem(itemId, { hostedMediaUrl: publicMediaUrl }, false);
+          state.mediaLinkStatus[itemId] = 'ready';
+          showToast('تم ربط الفيديو برابط QR مباشر! امسح الرمز بهاتفك لتشغيله.');
+        } else {
+          state.mediaLinkStatus[itemId] = 'error';
+        }
+        render();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function restoreOriginalText(itemId) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const item = (lesson.interactiveItems || []).find((i) => i.id === itemId);
+      if (!item) return;
+      lesson.blocks = (lesson.blocks || []).map((b) => {
+        if (!b.segments) return b;
+        return {
+          ...b,
+          segments: b.segments.map((s) =>
+            s.type === 'qr' && s.itemId === itemId ? { type: 'text', text: item.originalText } : s
+          )
+        };
+      });
+      lesson.interactiveItems = (lesson.interactiveItems || [])
+        .filter((i) => i.id !== itemId)
+        .map((it, idx) => ({ ...it, index: idx + 1 }));
+      showToast('تمت استعادة النص الأصلي وإزالة رمز QR المرتبط به.');
+      render();
+    }
+
+    function handleAddManualQR() {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const idx = (lesson.interactiveItems || []).length + 1;
+      const itemId = `qr-manual-${Date.now()}`;
+      lesson.interactiveItems = [
+        ...(lesson.interactiveItems || []),
+        {
+          id: itemId,
+          index: idx,
+          originalText: 'عنصر تفاعلي مضاف يدويًا',
+          highlightColor: 'yellow',
+          locationLabel: 'مضاف يدويًا',
+          title: `عنصر تفاعلي إضافي #${idx}`,
+          promptLabel: 'امسح الرمز لتكتشف المزيد',
+          contentType: 'text',
+          textContent: '',
+          explanation: '',
+          examples: '',
+          imageData: '',
+          imageTitle: '',
+          imageDescription: '',
+          videoData: '',
+          videoName: '',
+          hostedMediaUrl: '',
+          externalMediaUrl: ''
+        }
+      ];
+      lesson.blocks = [
+        ...(lesson.blocks || []),
+        { id: `blk-manual-${Date.now()}`, type: 'paragraph', segments: [{ type: 'qr', itemId }] }
+      ];
+      state.editingItemId = itemId;
+      showToast('تمت إضافة رمز QR جديد في نهاية الدرس.');
+      render();
+    }
+
+    function moveBlock(idx, dir) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const target = idx + dir;
+      if (target < 0 || target >= lesson.blocks.length) return;
+      [lesson.blocks[idx], lesson.blocks[target]] = [lesson.blocks[target], lesson.blocks[idx]];
+      render();
+    }
+
+    async function handleGenerateAI() {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      if (state.selectedAITypes.length === 0) {
+        showToast('اختر نوعًا واحدًا على الأقل من الأنشطة.', 'warning');
+        return;
+      }
+      state.isGeneratingAI = true;
+      render();
+      try {
+        const generated = await generateAIActivities(lesson, state.selectedAITypes);
+        state.pendingAIActivities = [...generated, ...state.pendingAIActivities];
+        showToast(`تم اقتراح ${generated.length} أنشطة جديدة! راجعها ووافق على ما يناسب طلابك.`);
+      } catch (err) {
+        showToast('تعذر الاتصال بمحرك الذكاء الاصطناعي حاليًا. يمكنك المحاولة مرة أخرى.', 'error');
+      } finally {
+        state.isGeneratingAI = false;
+        render();
+      }
+    }
+
+    function openLightbox(src, title) {
+      const container = document.getElementById('lightbox-container');
+      container.innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4" onclick="closeLightbox()">
+          <div class="max-w-4xl w-full text-center space-y-3" onclick="event.stopPropagation()">
+            <div class="flex justify-between items-center text-white">
+              <span class="font-bold text-sm">${esc(title || 'معاينة الصورة')}</span>
+              <button onclick="closeLightbox()" class="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-bold">إغلاق ✕</button>
+            </div>
+            <img src="${esc(src)}" alt="${esc(title)}" class="max-h-[82vh] mx-auto rounded-2xl bg-white" />
+          </div>
+        </div>
+      `;
+    }
+
+    function closeLightbox() {
+      const container = document.getElementById('lightbox-container');
+      if (container) container.innerHTML = '';
+    }
+
+    function openGoogleSitesExportModal() {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const htmlCode = buildStandaloneLessonHtml(lesson);
+      const container = document.getElementById('modal-container');
+      container.innerHTML = `
+        <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto" onclick="closeModal()">
+          <div class="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden border border-indigo-100 my-auto" onclick="event.stopPropagation()">
+            <div class="bg-gradient-to-l from-blue-600 to-indigo-600 px-6 py-4 text-white flex items-center justify-between">
+              <h3 class="font-extrabold text-base">🌐 تصدير الدرس التفاعلي إلى Google Sites أو GitHub</h3>
+              <button onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-bold">✕</button>
+            </div>
+            <div class="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
+              <div class="p-4 rounded-2xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-950 space-y-2 leading-relaxed">
+                <p class="font-extrabold text-indigo-800">خطوات النشر في Google Sites أو GitHub Pages:</p>
+                <ol class="list-decimal pr-5 space-y-1 font-medium">
+                  <li><strong>للنشر على Google Sites:</strong> اضغط «نسخ كود التضمين»، ثم افتح موقعك واختر <strong>إدراج ← تضمين ← تضمين الرمز البرمجي</strong> والصقه.</li>
+                  <li><strong>للنشر على GitHub Pages:</strong> اضغط «تنزيل كملف HTML مستقل»، سمّ الملف <code>index.html</code> وارفعه إلى مستودعك.</li>
+                </ol>
+              </div>
+              <textarea id="gs-embed-textarea" readonly dir="ltr" rows="7" class="w-full rounded-2xl border border-slate-200 bg-slate-900 text-emerald-300 p-3.5 text-xs font-mono leading-relaxed">${esc(htmlCode)}</textarea>
+              <div class="flex items-center gap-3 flex-wrap pt-1">
+                <button onclick="copyTextToClipboard(document.getElementById('gs-embed-textarea').value, 'تم نسخ كود التضمين بنجاح!')" class="flex-1 min-w-[200px] py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition">
+                  📋 نسخ كود التضمين (Embed Code)
+                </button>
+                <button id="download-standalone-html-btn" class="py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition">
+                  ⬇️ تنزيل كملف HTML مستقل (index.html)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('download-standalone-html-btn').onclick = () => {
+        const blob = new Blob([htmlCode], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'index.html';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('تم تنزيل الملف باسم index.html جاهزًا للرفع على GitHub Pages!');
+      };
+    }
+
+    function closeModal() {
+      state.editingItemId = null;
+      state.previewItemId = null;
+      state.openedItemId = null;
+      const container = document.getElementById('modal-container');
+      if (container) container.innerHTML = '';
+      render();
+    }
+
+    // =========================================================================
+    // 8. RENDER FUNCTIONS (DASHBOARD, EDITOR, MODALS, STUDENT VIEW)
+    // =========================================================================
+    function renderInteractiveItemViewerModal(item) {
+      if (!item) return '';
+      const typeMeta = CONTENT_TYPES[item.contentType] || CONTENT_TYPES.text;
+      const imgSrc = item.imageData || item.hostedMediaUrl || item.externalMediaUrl || '';
+      const vidSrc = item.videoData || item.hostedMediaUrl || '';
+      const extUrl = item.externalMediaUrl || '';
+
+      return `
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto" onclick="closeModal()">
+          <div class="bg-white rounded-3xl shadow-2xl max-w-2xl w-full mx-auto overflow-hidden border border-indigo-100 my-auto" onclick="event.stopPropagation()">
+            <div class="bg-gradient-to-l from-indigo-600 via-blue-600 to-purple-600 px-6 py-5 text-white flex items-center justify-between gap-4">
+              <div>
+                <span class="text-xs font-medium text-indigo-100 block">عنصر تفاعلي رقم #${item.index} • ${esc(typeMeta.label)}</span>
+                <h2 class="text-lg sm:text-xl font-bold">${esc(item.title)}</h2>
+              </div>
+              <button onclick="closeModal()" class="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 transition text-white text-sm font-semibold">
+                العودة للدرس ❮
+              </button>
+            </div>
+            <div class="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+              ${(item.contentType === 'text' || item.contentType === 'multimedia') ? `
+                ${item.textContent ? `<div class="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-5"><h4 class="text-xs font-bold text-indigo-600 mb-2">المحتوى العلمي</h4><p class="text-slate-800 leading-loose whitespace-pre-line text-base">${esc(item.textContent)}</p></div>` : ''}
+                ${item.explanation ? `<div class="bg-amber-50/70 border border-amber-200/70 rounded-2xl p-5"><h4 class="text-xs font-bold text-amber-700 mb-2">💡 شرح مبسط</h4><p class="text-slate-800 leading-relaxed whitespace-pre-line text-sm sm:text-base">${esc(item.explanation)}</p></div>` : ''}
+                ${item.examples ? `<div class="bg-emerald-50/70 border border-emerald-200/70 rounded-2xl p-5"><h4 class="text-xs font-bold text-emerald-700 mb-2">🏆 أمثلة تطبيقية</h4><p class="text-slate-800 leading-relaxed whitespace-pre-line text-sm sm:text-base">${esc(item.examples)}</p></div>` : ''}
+              ` : ''}
+
+              ${(item.contentType === 'image' || item.contentType === 'multimedia') ? (
+                imgSrc ? `
+                  <div class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50">
+                    <div class="relative">
+                      <img src="${esc(imgSrc)}" alt="${esc(item.imageTitle || item.title)}" class="w-full max-h-96 object-contain mx-auto bg-white cursor-zoom-in" onclick="openLightbox('${esc(imgSrc)}', '${esc(item.imageTitle || item.title)}')" />
+                      <button onclick="openLightbox('${esc(imgSrc)}', '${esc(item.imageTitle || item.title)}')" class="absolute bottom-3 left-3 bg-slate-900/75 hover:bg-slate-900 text-white px-3 py-1.5 rounded-xl text-xs font-semibold">🔍 تكبير الصورة</button>
+                    </div>
+                    ${(item.imageTitle || item.imageDescription) ? `
+                      <div class="p-4 bg-white border-t border-slate-100">
+                        ${item.imageTitle ? `<h4 class="font-bold text-slate-900 text-sm mb-1">${esc(item.imageTitle)}</h4>` : ''}
+                        ${item.imageDescription ? `<p class="text-slate-600 text-sm leading-relaxed">${esc(item.imageDescription)}</p>` : ''}
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : (item.contentType === 'image' ? `<div class="text-center py-10 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-slate-500 text-sm">لم يقم المعلم برفع صورة لهذا العنصر بعد.</div>` : '')
+              ) : ''}
+
+              ${(item.contentType === 'video' || item.contentType === 'multimedia') ? (
+                vidSrc ? `
+                  <div class="rounded-2xl overflow-hidden border border-slate-200 bg-black">
+                    <video src="${esc(vidSrc)}" controls playsinline preload="metadata" class="w-full max-h-96 mx-auto"></video>
+                    ${item.videoName ? `<div class="px-4 py-2.5 bg-slate-900 text-slate-200 text-xs">🎬 ${esc(item.videoName)}</div>` : ''}
+                  </div>
+                ` : extUrl ? `
+                  <a href="${esc(/^https?:\/\//i.test(extUrl) ? extUrl : 'https://' + extUrl)}" target="_blank" rel="noreferrer" class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-900 hover:bg-cyan-100 transition">
+                    <div><p class="font-bold text-sm">🎬 فتح الفيديو التعليمي</p><p class="text-xs text-cyan-700 break-all" dir="ltr">${esc(extUrl)}</p></div>
+                    <span class="font-bold">↗</span>
+                  </a>
+                ` : (item.contentType === 'video' ? `<div class="text-center py-10 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-slate-500 text-sm">لم يقم المعلم برفع ملف فيديو لهذا العنصر بعد.</div>` : '')
+              ) : ''}
+            </div>
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-xs text-slate-500">الموقع في الدرس: ${esc(item.locationLabel || 'متن الدرس')}</span>
+              <button onclick="closeModal()" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm">العودة إلى موضعي في الدرس</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderItemEditorModal(lesson, item) {
+      if (!lesson || !item) return '';
+      const qrVal = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+      const status = state.mediaLinkStatus[item.id];
+      const isUrl = /^https?:\/\//i.test(qrVal);
+
+      return `
+        <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto" onclick="closeModal()">
+          <div class="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden border border-indigo-100 my-auto" onclick="event.stopPropagation()">
+            <div class="bg-gradient-to-l from-indigo-600 to-purple-600 px-6 py-4 text-white flex items-center justify-between">
+              <h3 class="font-extrabold text-base">تحرير العنصر التفاعلي #${item.index}</h3>
+              <button onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-bold">✕</button>
+            </div>
+            <div class="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">عنوان المحتوى التفاعلي</label>
+                  <input type="text" value="${esc(item.title)}" oninput="updateInteractiveItem('${item.id}', { title: this.value }, false); refreshLiveEditorQR();" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">العبارة التشجيعية بجوار الرمز</label>
+                  <input type="text" value="${esc(item.promptLabel || '')}" oninput="updateInteractiveItem('${item.id}', { promptLabel: this.value }, false)" placeholder="امسح الرمز لتكتشف المزيد" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1.5">نوع المحتوى التفاعلي</label>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  ${Object.entries(CONTENT_TYPES).map(([k, meta]) => `
+                    <button onclick="updateInteractiveItem('${item.id}', { contentType: '${k}' }, true)" class="p-2.5 rounded-xl border text-xs font-bold transition ${item.contentType === k ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'}">
+                      ${esc(meta.short)}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+
+              ${(item.contentType === 'text' || item.contentType === 'multimedia') ? `
+                <div class="space-y-3 pt-2 border-t border-slate-100">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">النص التعليمي</label>
+                    <textarea rows="3" oninput="updateInteractiveItem('${item.id}', { textContent: this.value }, false); refreshLiveEditorQR();" class="w-full rounded-xl border border-slate-300 p-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc(item.textContent || '')}</textarea>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">شرح مبسط إضافي (اختياري)</label>
+                    <textarea rows="2" oninput="updateInteractiveItem('${item.id}', { explanation: this.value }, false); refreshLiveEditorQR();" placeholder="اشرح الفكرة بأسلوب مبسط لطلاب الإعدادي..." class="w-full rounded-xl border border-slate-300 p-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc(item.explanation || '')}</textarea>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">أمثلة تعليمية (اختياري)</label>
+                    <textarea rows="2" oninput="updateInteractiveItem('${item.id}', { examples: this.value }, false); refreshLiveEditorQR();" placeholder="أضف مثالًا تطبيقيًا..." class="w-full rounded-xl border border-slate-300 p-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc(item.examples || '')}</textarea>
+                  </div>
+                </div>
+              ` : ''}
+
+              ${(item.contentType === 'image' || item.contentType === 'multimedia') ? `
+                <div class="space-y-3 pt-2 border-t border-slate-100">
+                  <label class="block text-xs font-bold text-slate-700">رفع صورة تعليمية (JPG, PNG, WEBP)</label>
+                  ${item.imageData ? `
+                    <div class="space-y-2">
+                      <img src="${esc(item.imageData)}" alt="معاينة" class="w-full max-h-52 object-contain rounded-2xl border border-slate-200 bg-slate-50" />
+                      <div class="flex items-center justify-between flex-wrap gap-2">
+                        <div class="flex gap-2">
+                          <label class="px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold cursor-pointer hover:bg-indigo-100">
+                            استبدال الصورة
+                            <input type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleItemImageUpload('${item.id}', this.files[0])" />
+                          </label>
+                          <button onclick="delete state.mediaLinkStatus['${item.id}']; updateInteractiveItem('${item.id}', { imageData: '', hostedMediaUrl: '' }, true)" class="px-3.5 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold hover:bg-red-100">حذف الصورة</button>
+                        </div>
+                        ${status === 'uploading' ? `<span class="text-xs font-bold text-indigo-600">⏳ جارٍ ربط الصورة برابط QR مباشر...</span>` : ''}
+                        ${(item.hostedMediaUrl || status === 'ready') ? `<span class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">✓ مرتبطة برابط QR مباشر للهاتف</span>` : ''}
+                      </div>
+                    </div>
+                  ` : `
+                    <label class="flex flex-col items-center justify-center p-6 border-2 border-dashed border-emerald-300 bg-emerald-50/40 rounded-2xl cursor-pointer hover:bg-emerald-50 transition">
+                      <span class="text-2xl mb-1">🖼️</span>
+                      <span class="text-xs font-bold text-emerald-900">اضغط لرفع صورة من جهازك</span>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleItemImageUpload('${item.id}', this.files[0])" />
+                    </label>
+                  `}
+                  <input type="text" value="${esc(item.imageTitle || '')}" oninput="updateInteractiveItem('${item.id}', { imageTitle: this.value }, false); refreshLiveEditorQR();" placeholder="عنوان الصورة التوضيحية" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none" />
+                  <textarea rows="2" oninput="updateInteractiveItem('${item.id}', { imageDescription: this.value }, false); refreshLiveEditorQR();" placeholder="وصف تعليمي للصورة..." class="w-full rounded-xl border border-slate-300 p-3 text-sm outline-none">${esc(item.imageDescription || '')}</textarea>
+                  <div class="space-y-1">
+                    <label class="block text-xs font-bold text-slate-600">رابط صورة مباشر (اختياري — يتعبأ تلقائيًا عند الرفع لفتح الصورة فورًا بالهاتف):</label>
+                    <input type="url" dir="ltr" value="${esc(item.externalMediaUrl || item.hostedMediaUrl || '')}" oninput="updateInteractiveItem('${item.id}', { externalMediaUrl: this.value }, false); refreshLiveEditorQR();" placeholder="https://example.com/map.jpg" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono text-left outline-none focus:ring-2 focus:ring-indigo-500" />
+                  </div>
+                </div>
+              ` : ''}
+
+              ${(item.contentType === 'video' || item.contentType === 'multimedia') ? `
+                <div class="space-y-3 pt-2 border-t border-slate-100">
+                  <label class="block text-xs font-bold text-slate-700">رفع فيديو تعليمي (MP4, WebM) أو إضافة رابط فيديو</label>
+                  <div class="space-y-1">
+                    <label class="block text-xs font-bold text-slate-600">رابط فيديو مباشر أو رابط YouTube (يفتح فورًا عند مسح QR بالهاتف):</label>
+                    <input type="url" dir="ltr" value="${esc(item.externalMediaUrl || item.hostedMediaUrl || '')}" oninput="updateInteractiveItem('${item.id}', { externalMediaUrl: this.value }, false); refreshLiveEditorQR();" placeholder="https://www.youtube.com/watch?v=..." class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono text-left outline-none focus:ring-2 focus:ring-cyan-500" />
+                  </div>
+                  ${state.videoUploadProgress > 0 ? `
+                    <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div id="video-progress-bar" class="h-full bg-cyan-500 transition-all" style="width:${state.videoUploadProgress}%"></div>
+                    </div>
+                  ` : ''}
+                  ${item.videoData ? `
+                    <div class="space-y-2">
+                      <video src="${esc(item.videoData)}" controls class="w-full max-h-56 rounded-2xl bg-black"></video>
+                      <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span class="text-xs text-slate-500 truncate">${esc(item.videoName || '')}</span>
+                        <div class="flex items-center gap-2">
+                          ${status === 'uploading' ? `<span class="text-xs font-bold text-cyan-700">⏳ جارٍ تجهيز رابط QR...</span>` : ''}
+                          ${(item.hostedMediaUrl || status === 'ready') ? `<span class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full">✓ مرتبط برابط QR مباشر</span>` : ''}
+                          <label class="px-3 py-1.5 rounded-xl bg-cyan-50 text-cyan-700 text-xs font-bold cursor-pointer">
+                            استبدال
+                            <input type="file" accept="video/mp4,video/webm" class="hidden" onchange="handleItemVideoUpload('${item.id}', this.files[0])" />
+                          </label>
+                          <button onclick="delete state.mediaLinkStatus['${item.id}']; updateInteractiveItem('${item.id}', { videoData: '', videoName: '', hostedMediaUrl: '' }, true)" class="px-3 py-1.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold">حذف</button>
+                        </div>
+                      </div>
+                    </div>
+                  ` : `
+                    <label class="flex flex-col items-center justify-center p-6 border-2 border-dashed border-cyan-300 bg-cyan-50/40 rounded-2xl cursor-pointer hover:bg-cyan-50 transition">
+                      <span class="text-2xl mb-1">🎬</span>
+                      <span class="text-xs font-bold text-cyan-900">اضغط لرفع ملف فيديو (MP4 / WebM)</span>
+                      <input type="file" accept="video/mp4,video/webm" class="hidden" onchange="handleItemVideoUpload('${item.id}', this.files[0])" />
+                    </label>
+                  `}
+                </div>
+              ` : ''}
+
+              <!-- Live QR Code Preview inside Modal -->
+              <div class="pt-3 border-t border-slate-100">
+                <div class="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 flex flex-col sm:flex-row items-center gap-4">
+                  <img id="live-editor-qr-img" data-qr-value="${esc(qrVal)}" data-qr-size="112" alt="QR Code" style="width:112px;height:112px" class="rounded-lg bg-white p-1 border border-indigo-100 shadow-sm shrink-0" />
+                  <div class="flex-1 w-full space-y-1.5 text-right">
+                    <div class="flex items-center justify-between flex-wrap gap-1">
+                      <span class="text-xs font-extrabold text-indigo-800">📱 معاينة حية لمحتوى رمز QR:</span>
+                      <a id="live-editor-qr-link" href="${esc(qrVal)}" target="_blank" rel="noreferrer" class="${isUrl ? '' : 'hidden'} text-[11px] font-bold text-emerald-700 hover:underline">اختبار فتح الرابط ↗</a>
+                    </div>
+                    <pre id="live-editor-qr-text" dir="${isUrl ? 'ltr' : 'rtl'}" class="text-[11px] text-slate-700 bg-white p-2.5 rounded-xl border border-indigo-100 whitespace-pre-wrap break-all max-h-28 overflow-y-auto font-sans">${esc(qrVal)}</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+              <button onclick="state.previewItemId='${item.id}'; state.editingItemId=null; render();" class="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100">معاينة المحتوى</button>
+              <button onclick="closeModal()" class="px-6 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">تم الحفظ</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function refreshLiveEditorQR() {
+      const lesson = getActiveLesson();
+      const item = (lesson?.interactiveItems || []).find((i) => i.id === state.editingItemId);
+      if (!lesson || !item) return;
+      const qrVal = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+      const img = document.getElementById('live-editor-qr-img');
+      const pre = document.getElementById('live-editor-qr-text');
+      const link = document.getElementById('live-editor-qr-link');
+      const isUrl = /^https?:\/\//i.test(qrVal);
+      if (img) {
+        img.setAttribute('data-qr-value', qrVal);
+        renderAllQRCodes();
+      }
+      if (pre) {
+        pre.textContent = qrVal;
+        pre.dir = isUrl ? 'ltr' : 'rtl';
+      }
+      if (link) {
+        link.href = qrVal;
+        link.classList.toggle('hidden', !isUrl);
+      }
+    }
+
+    // =========================================================================
+    // 9. TEACHER DASHBOARD VIEW
+    // =========================================================================
+    function renderDashboard() {
+      const filtered = state.lessons.filter((l) => {
+        const q = state.searchQuery.trim();
+        const matchQ = !q || (l.title || '').includes(q) || (l.subject || '').includes(q) || (l.unit || '').includes(q);
+        const matchG = state.filterGrade === 'all' || l.grade === state.filterGrade;
+        return matchQ && matchG;
+      });
+
+      const totalQRs = state.lessons.reduce((acc, l) => acc + (l.interactiveItems?.length || 0), 0);
+      const totalActs = state.lessons.reduce((acc, l) => acc + (l.activities?.length || 0), 0);
+      const publishedCount = state.lessons.filter((l) => l.status === 'published').length;
+
+      return `
+        <div class="min-h-screen flex flex-col">
+          <header class="bg-gradient-to-l from-blue-700 via-indigo-700 to-purple-700 text-white shadow-lg">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+              <div class="flex items-center justify-between gap-4 flex-wrap">
+                <div class="flex items-center gap-3.5">
+                  <div class="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center border border-white/20 text-2xl">📱</div>
+                  <div>
+                    <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight">منشئ الدروس التفاعلية الذكي</h1>
+                    <p class="text-xs sm:text-sm text-indigo-100">Smart Interactive Lesson Creator • للمرحلة الإعدادية</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2.5">
+                  <span class="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 text-xs font-semibold border border-white/15">🔒 لوحة تحكم المعلم</span>
+                  <button onclick="handleCreateLesson()" class="px-5 py-3 rounded-2xl bg-white text-indigo-700 hover:bg-indigo-50 font-extrabold text-sm shadow-md transition flex items-center gap-2">
+                    <span>＋</span> إنشاء درس جديد
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6">
+                <div class="bg-white/10 border border-white/15 rounded-2xl p-3.5 flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-lg">📚</div>
+                  <div><p class="text-xl font-extrabold">${state.lessons.length}</p><p class="text-xs text-indigo-100">إجمالي الدروس</p></div>
+                </div>
+                <div class="bg-white/10 border border-white/15 rounded-2xl p-3.5 flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-lg">🌐</div>
+                  <div><p class="text-xl font-extrabold">${publishedCount}</p><p class="text-xs text-indigo-100">الدروس المنشورة</p></div>
+                </div>
+                <div class="bg-white/10 border border-white/15 rounded-2xl p-3.5 flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-lg">🔲</div>
+                  <div><p class="text-xl font-extrabold">${totalQRs}</p><p class="text-xs text-indigo-100">إجمالي رموز QR</p></div>
+                </div>
+                <div class="bg-white/10 border border-white/15 rounded-2xl p-3.5 flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-lg">✨</div>
+                  <div><p class="text-xl font-extrabold">${totalActs}</p><p class="text-xs text-indigo-100">الأنشطة التفاعلية</p></div>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <main class="max-w-7xl mx-auto w-full px-4 sm:px-6 py-8 flex-1 space-y-6">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3 flex-wrap shadow-sm">
+              <input type="text" value="${esc(state.searchQuery)}" oninput="state.searchQuery=this.value; render();" placeholder="🔍 ابحث بعنوان الدرس أو المادة أو الوحدة..." class="flex-1 min-w-[220px] px-4 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+              <select onchange="state.filterGrade=this.value; render();" class="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="all" ${state.filterGrade === 'all' ? 'selected' : ''}>جميع صفوف المرحلة الإعدادية</option>
+                ${GRADES.map((g) => `<option value="${esc(g)}" ${state.filterGrade === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+              </select>
+            </div>
+
+            ${filtered.length === 0 ? `
+              <div class="bg-white rounded-3xl border border-dashed border-slate-300 p-14 text-center space-y-4">
+                <div class="text-4xl">📖</div>
+                <h3 class="text-lg font-extrabold text-slate-800">لا توجد دروس مطابقة</h3>
+                <p class="text-sm text-slate-500">ابدأ بإنشاء درسك التفاعلي الأول وحوّل ملفات Word إلى تجربة تعليمية مدعمة برموز QR.</p>
+                <button onclick="handleCreateLesson()" class="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm">＋ إنشاء درس جديد</button>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                ${filtered.map((lesson) => `
+                  <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-xl hover:border-indigo-200 transition-all flex flex-col">
+                    <div class="relative h-40 bg-gradient-to-l from-blue-600 via-indigo-600 to-purple-600 overflow-hidden">
+                      ${lesson.coverImage ? `<img src="${esc(lesson.coverImage)}" alt="${esc(lesson.title)}" class="w-full h-full object-cover" />` : `<div class="w-full h-full flex items-center justify-center text-white/30 text-5xl">📘</div>`}
+                      <div class="absolute top-3 right-3 flex items-center gap-1.5">
+                        <span class="px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm ${lesson.status === 'published' ? 'bg-emerald-500 text-white' : 'bg-amber-400 text-amber-950'}">
+                          ${lesson.status === 'published' ? 'منشور' : 'مسودة'}
+                        </span>
+                        ${lesson.isDemo ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/90 text-indigo-700 shadow-sm">درس تجريبي</span>` : ''}
+                      </div>
+                    </div>
+
+                    <div class="p-5 flex-1 flex flex-col justify-between space-y-4">
+                      <div class="space-y-2">
+                        <div class="flex items-center gap-2 text-xs font-bold text-indigo-600">
+                          <span>${esc(lesson.subject)}</span><span>•</span><span>${esc(lesson.grade)}</span>
+                        </div>
+                        <h3 class="font-extrabold text-slate-900 text-base line-clamp-2">${esc(lesson.title)}</h3>
+                        <div class="flex items-center gap-3 text-xs text-slate-500 pt-1">
+                          <span>🔲 ${(lesson.interactiveItems || []).length} رموز QR</span>
+                          <span>✨ ${(lesson.activities || []).length} أنشطة</span>
+                        </div>
+                      </div>
+
+                      <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                          <button onclick="state.activeLessonId='${lesson.id}'; state.activeTab='metadata'; state.viewMode='editor'; render();" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">✏️ تعديل</button>
+                          <button onclick="state.activeLessonId='${lesson.id}'; state.publicStudentLesson=null; state.standaloneItemId=null; state.activeSectionIdx=0; state.viewMode='student'; render();" class="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold transition">👁️ معاينة</button>
+                        </div>
+                        <div class="flex items-center gap-1">
+                          <button onclick="copyTextToClipboard(buildPublicUrl('${lesson.id}', null, '${esc(lesson.customBaseUrl || '')}'), 'تم نسخ رابط مشاركة الدرس!')" class="p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition" title="نسخ رابط الدرس">🔗</button>
+                          <button onclick="handleDuplicateLesson('${lesson.id}')" class="p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition" title="إنشاء نسخة">📑</button>
+                          <button onclick="handleDeleteLesson('${lesson.id}')" class="p-2 rounded-xl text-slate-500 hover:bg-red-50 hover:text-red-600 transition" title="حذف الدرس">🗑️</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </main>
+
+          <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+            منشئ الدروس التفاعلية الذكي | Smart Interactive Lesson Creator — صُمم خصيصًا لمعلمي وطلاب المرحلة الإعدادية
+          </footer>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 10. LESSON EDITOR VIEW (TEACHER WORKSPACE)
+    // =========================================================================
+    function renderEditor() {
+      const lesson = getActiveLesson();
+      if (!lesson) return renderDashboard();
+
+      const tabs = [
+        { id: 'metadata', label: '1. بيانات الدرس' },
+        { id: 'upload', label: '2. ملف Word والتظليل' },
+        { id: 'items', label: `3. الأجزاء التفاعلية (${(lesson.interactiveItems || []).length})` },
+        { id: 'activities', label: `4. الأنشطة الذكية (${(lesson.activities || []).length})` },
+        { id: 'visual', label: '5. المعاينة والتحرير' },
+        { id: 'publish', label: '6. النشر والمشاركة' }
+      ];
+
+      const publicLessonUrl = buildPublicUrl(lesson.id, null, lesson.customBaseUrl || '');
+      const masterQrValue = buildQRPayload(lesson, null, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+
+      let tabBodyHtml = '';
+
+      // TAB 1: METADATA
+      if (state.activeTab === 'metadata') {
+        tabBodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-sm">
+              <h3 class="text-lg font-extrabold text-slate-900 border-b border-slate-100 pb-3">البيانات الأساسية للدرس</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">عنوان الدرس *</label>
+                  <input type="text" value="${esc(lesson.title)}" oninput="updateLessonField('title', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">المادة الدراسية</label>
+                  <select onchange="updateLessonField('subject', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-indigo-500">
+                    ${SUBJECTS.map((s) => `<option value="${esc(s)}" ${lesson.subject === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">الصف الدراسي</label>
+                  <select onchange="updateLessonField('grade', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-indigo-500">
+                    ${GRADES.map((g) => `<option value="${esc(g)}" ${lesson.grade === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">الفصل الدراسي</label>
+                  <select onchange="updateLessonField('semester', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-indigo-500">
+                    ${SEMESTERS.map((s) => `<option value="${esc(s)}" ${lesson.semester === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم الوحدة</label>
+                  <input type="text" value="${esc(lesson.unit || '')}" oninput="updateLessonField('unit', this.value)" placeholder="مثال: الوحدة الأولى: وطننا العربي" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم المعلم</label>
+                  <input type="text" value="${esc(lesson.teacherName || '')}" oninput="updateLessonField('teacherName', this.value)" placeholder="مثال: أ. محمد أحمد" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">الأهداف التعليمية (هدف واحد في كل سطر)</label>
+                  <textarea rows="3" oninput="updateLessonField('objectives', this.value.split('\\n'))" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc((lesson.objectives || []).join('\n'))}</textarea>
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">مقدمة تمهيدية للدرس</label>
+                  <textarea rows="2" oninput="updateLessonField('intro', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc(lesson.intro || '')}</textarea>
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">ملخص الدرس</label>
+                  <textarea rows="2" oninput="updateLessonField('summary', this.value)" class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500">${esc(lesson.summary || '')}</textarea>
+                </div>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-sm h-fit">
+              <h3 class="text-base font-extrabold text-slate-900">صورة غلاف الدرس (اختياري)</h3>
+              ${lesson.coverImage ? `
+                <div class="space-y-3">
+                  <img src="${esc(lesson.coverImage)}" alt="غلاف الدرس" class="w-full h-44 object-cover rounded-2xl border border-slate-200" />
+                  <div class="flex gap-2">
+                    <label class="flex-1 text-center cursor-pointer px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100">
+                      تغيير الصورة
+                      <input type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleCoverFile(this.files[0])" />
+                    </label>
+                    <button onclick="updateLessonField('coverImage', ''); render();" class="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold hover:bg-red-100">حذف</button>
+                  </div>
+                </div>
+              ` : `
+                <label class="flex flex-col items-center justify-center border-2 border-dashed border-indigo-200 rounded-2xl p-8 text-center cursor-pointer hover:bg-indigo-50/50 transition">
+                  <span class="text-3xl mb-2">🖼️</span>
+                  <span class="text-sm font-bold text-slate-700">ارفع صورة غلاف</span>
+                  <span class="text-xs text-slate-400 mt-1">JPG, PNG, WEBP (حتى 5MB)</span>
+                  <input type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleCoverFile(this.files[0])" />
+                </label>
+              `}
+              <button onclick="state.activeTab='upload'; render();" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition">
+                التالي: رفع ملف Word ❮
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      // TAB 2: DOCX UPLOAD & SMART HIGHLIGHT COLORS
+      if (state.activeTab === 'upload') {
+        tabBodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900 mb-1">رفع ملف الدرس (Microsoft Word - DOCX)</h3>
+                <p class="text-sm text-slate-500">يقوم المحرك بقراءة بنية <code class="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700">WordprocessingML</code> واكتشاف خاصية التظليل الفعلية (<code class="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700">w:highlight</code>) فقط مع الحفاظ على النص الأصلي.</p>
+              </div>
+
+              <div
+                ondragover="event.preventDefault(); this.classList.add('border-indigo-600','bg-indigo-50');"
+                ondragleave="this.classList.remove('border-indigo-600','bg-indigo-50');"
+                ondrop="event.preventDefault(); this.classList.remove('border-indigo-600','bg-indigo-50'); processDocxFile(event.dataTransfer.files[0]);"
+                class="border-2 border-dashed border-indigo-200 bg-slate-50/60 hover:border-indigo-400 rounded-3xl p-10 text-center transition"
+              >
+                ${state.isParsingDocx ? `
+                  <div class="space-y-3 py-4">
+                    <div class="text-3xl animate-spin inline-block">⏳</div>
+                    <p class="font-bold text-indigo-900">جارٍ تحليل ملف Word واستخراج الأجزاء المظللة...</p>
+                  </div>
+                ` : `
+                  <div class="text-4xl mb-3">📤</div>
+                  <h4 class="font-extrabold text-slate-900 text-base mb-1">اسحب ملف DOCX وأفلته هنا</h4>
+                  <p class="text-xs text-slate-500 mb-5">أو اختر ملفًا من جهازك (يُحافظ على الفقرات والعناوين والجداول والصور المضمنة)</p>
+                  <label class="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm cursor-pointer shadow-sm transition">
+                    📄 اختيار ملف Word (.docx)
+                    <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden" onchange="processDocxFile(this.files[0])" />
+                  </label>
+                `}
+              </div>
+
+              ${lesson.sourceFileName ? `
+                <div class="flex items-center justify-between p-4 rounded-2xl bg-emerald-50 border border-emerald-200">
+                  <div>
+                    <p class="text-sm font-bold text-emerald-900">✅ ${esc(lesson.sourceFileName)}</p>
+                    <p class="text-xs text-emerald-700">تم استخراج ${(lesson.blocks || []).length} فقرة/عنصر و ${(lesson.interactiveItems || []).length} جزءًا مظللًا.</p>
+                  </div>
+                  <button onclick="state.activeTab='items'; render();" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700">إدارة الأجزاء</button>
+                </div>
+              ` : ''}
+
+              <div class="pt-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-3">
+                <span class="text-xs text-slate-500">لا يتوفر لديك ملف Word الآن؟ اختبر المحرك مباشرة:</span>
+                <button onclick="handleTestSampleWordXml()" class="px-4 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition">
+                  ✨ تجربة تحليل نموذج Word مظلل (عصر بناة الأهرام)
+                </button>
+              </div>
+            </div>
+
+            <div class="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-sm">
+              <div>
+                <h3 class="text-base font-extrabold text-slate-900">🎨 ألوان التظليل الذكية</h3>
+                <p class="text-xs text-slate-500">حدد نوع المحتوى التلقائي لكل لون تظليل في Word</p>
+              </div>
+              <div class="space-y-3">
+                ${['yellow', 'green', 'cyan', 'magenta'].map((colorKey) => {
+                  const meta = HIGHLIGHT_COLORS_META[colorKey];
+                  const curVal = (lesson.colorMap || DEFAULT_COLOR_MAP)[colorKey] || 'text';
+                  return `
+                    <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50">
+                      <div class="flex items-center gap-2.5">
+                        <span class="w-6 h-6 rounded-lg border shrink-0" style="background:${meta.bg}; border-color:${meta.border};"></span>
+                        <span class="text-sm font-bold text-slate-800">${esc(meta.label)}</span>
+                      </div>
+                      <select onchange="lessonColorMapChange('${colorKey}', this.value)" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 outline-none">
+                        <option value="text" ${curVal === 'text' ? 'selected' : ''}>محتوى نصي</option>
+                        <option value="image" ${curVal === 'image' ? 'selected' : ''}>محتوى مصور</option>
+                        <option value="video" ${curVal === 'video' ? 'selected' : ''}>محتوى فيديو</option>
+                        <option value="multimedia" ${curVal === 'multimedia' ? 'selected' : ''}>متعدد الوسائط</option>
+                      </select>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // TAB 3: INTERACTIVE ITEMS MANAGER
+      if (state.activeTab === 'items') {
+        tabBodyHtml = `
+          <div class="space-y-6">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex items-center justify-between flex-wrap gap-4 shadow-sm">
+              <div>
+                <h3 class="text-base sm:text-lg font-extrabold text-slate-900">إدارة الأجزاء التفاعلية ورموز QR</h3>
+                <p class="text-xs text-slate-500">اختر نوع المحتوى لكل جزء مظلل، وارفع الوسائط الحقيقية، وولّد رمز QR فريدًا لكل عنصر.</p>
+              </div>
+              <div class="flex items-center gap-3 flex-wrap">
+                <div class="flex items-center gap-2 bg-slate-100 rounded-xl px-3 py-1.5">
+                  <span class="text-xs font-bold text-slate-600">حجم رموز QR:</span>
+                  ${['small', 'medium', 'large'].map((sz) => `
+                    <button onclick="updateLessonField('qrSize', '${sz}'); render();" class="px-2.5 py-1 rounded-lg text-xs font-bold transition ${(lesson.qrSize || 'medium') === sz ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-white'}">
+                      ${sz === 'small' ? 'صغير' : sz === 'large' ? 'كبير' : 'متوسط'}
+                    </button>
+                  `).join('')}
+                </div>
+                <button onclick="handleAddManualQR()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">＋ إضافة رمز QR يدويًا</button>
+              </div>
+            </div>
+
+            ${(lesson.interactiveItems || []).length === 0 ? `
+              <div class="bg-white rounded-3xl border border-dashed border-slate-300 p-12 text-center space-y-3">
+                <div class="text-4xl">🔲</div>
+                <h4 class="font-bold text-slate-700">لا توجد أجزاء مظللة بعد</h4>
+                <p class="text-sm text-slate-500">ارفع ملف Word يحتوي على أجزاء مظللة، أو أضف رمز QR يدويًا من الزر أعلاه.</p>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                ${(lesson.interactiveItems || []).map((item) => {
+                  const colorMeta = HIGHLIGHT_COLORS_META[item.highlightColor] || HIGHLIGHT_COLORS_META.yellow;
+                  const qrValue = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+                  return `
+                    <div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition flex flex-col justify-between gap-4">
+                      <div class="space-y-3">
+                        <div class="flex items-start justify-between gap-3">
+                          <div class="space-y-1.5 flex-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                              <span class="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center">#${item.index}</span>
+                              <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border" style="background:${colorMeta.bg};border-color:${colorMeta.border};color:${colorMeta.text};">تظليل: ${esc(colorMeta.label)}</span>
+                              <span class="text-xs text-slate-400 font-semibold">${esc(item.locationLabel || '')}</span>
+                            </div>
+                            <h4 class="font-extrabold text-slate-900 text-base">${esc(item.title)}</h4>
+                            <p class="text-xs text-slate-500 line-clamp-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">«${esc(item.originalText)}»</p>
+                          </div>
+                          <div class="shrink-0 flex flex-col items-center gap-1">
+                            <img data-qr-value="${esc(qrValue)}" data-qr-size="86" alt="QR" style="width:86px;height:86px" class="rounded-lg bg-white p-1 border border-indigo-100 shadow-sm" />
+                            <button onclick="downloadQRPng(buildQRPayload(getActiveLesson(), getActiveLesson().interactiveItems.find(x=>x.id==='${item.id}'), getActiveLesson().qrMode||'auto', getActiveLesson().customBaseUrl||''), 'qr-${lesson.id}-${item.index}.png')" class="text-[11px] font-bold text-indigo-600 hover:underline">⬇️ PNG</button>
+                          </div>
+                        </div>
+
+                        <div class="grid grid-cols-4 gap-1.5 pt-1">
+                          ${Object.entries(CONTENT_TYPES).map(([k, meta]) => `
+                            <button onclick="updateInteractiveItem('${item.id}', { contentType: '${k}' }, true)" class="py-2 px-1 rounded-xl border text-[11px] font-bold transition ${item.contentType === k ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'}">
+                              ${esc(meta.short)}
+                            </button>
+                          `).join('')}
+                        </div>
+                      </div>
+
+                      <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 flex-wrap">
+                        <div class="flex items-center gap-2">
+                          <button onclick="state.editingItemId='${item.id}'; render();" class="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition">✏️ تعديل المحتوى</button>
+                          <button onclick="state.previewItemId='${item.id}'; render();" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">👁️ معاينة</button>
+                        </div>
+                        <button onclick="restoreOriginalText('${item.id}')" class="px-2.5 py-2 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50 transition">↩️ استعادة النص</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      // TAB 4: AI ACTIVITIES
+      if (state.activeTab === 'activities') {
+        tabBodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-sm h-fit">
+              <div>
+                <h3 class="text-base font-extrabold text-slate-900">✨ توليد أنشطة بالذكاء الاصطناعي</h3>
+                <p class="text-xs text-slate-500">لا يُضاف أي نشاط للدرس إلا بعد موافقتك الصريحة</p>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                ${ACTIVITY_TYPES.map((t) => {
+                  const checked = state.selectedAITypes.includes(t.id);
+                  return `
+                    <button onclick="toggleAIType('${t.id}')" class="p-2.5 rounded-xl border text-xs font-bold text-right flex items-center gap-2 transition ${checked ? 'bg-purple-50 border-purple-400 text-purple-800' : 'bg-slate-50 border-slate-200 text-slate-600'}">
+                      <span>${checked ? '☑️' : '⬜'}</span> ${esc(t.label)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+              <button onclick="handleGenerateAI()" ${state.isGeneratingAI ? 'disabled' : ''} class="w-full py-3.5 rounded-xl bg-gradient-to-l from-indigo-600 to-purple-600 hover:opacity-95 text-white font-extrabold text-sm shadow-md transition disabled:opacity-60">
+                ${state.isGeneratingAI ? '⏳ جارٍ توليد الأنشطة الذكية...' : '✨ توليد مقترحات أنشطة للدرس'}
+              </button>
+            </div>
+
+            <div class="lg:col-span-7 space-y-6">
+              ${state.pendingAIActivities.length > 0 ? `
+                <div class="bg-amber-50/70 rounded-3xl border-2 border-amber-200 p-5 space-y-4">
+                  <h4 class="font-extrabold text-amber-900 text-sm">مقترحات بانتظار موافقة المعلم (${state.pendingAIActivities.length})</h4>
+                  ${state.pendingAIActivities.map((act) => `
+                    <div class="bg-white rounded-2xl p-4 border border-amber-200 space-y-3">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-purple-100 text-purple-700">${esc(ACTIVITY_TYPES.find((t) => t.id === act.type)?.label || act.type)}</span>
+                        <div class="flex items-center gap-2">
+                          <button onclick="approveAIActivity('${act.id}')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">✓ موافقة وإضافة</button>
+                          <button onclick="state.pendingAIActivities = state.pendingAIActivities.filter(x=>x.id!=='${act.id}'); render();" class="px-3 py-1.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold">رفض</button>
+                        </div>
+                      </div>
+                      <p class="font-bold text-slate-800 text-sm">${esc(act.question)}</p>
+                      ${act.options ? `<ul class="text-xs text-slate-600 list-disc pr-5 space-y-1">${act.options.map((o, i) => `<li class="${i === act.correctIndex ? 'font-bold text-emerald-700' : ''}">${esc(o)}</li>`).join('')}</ul>` : ''}
+                      ${act.modelAnswer ? `<p class="text-xs text-emerald-800 bg-emerald-50 p-2.5 rounded-xl">الإجابة النموذجية: ${esc(act.modelAnswer)}</p>` : ''}
+                      <p class="text-xs text-slate-500">التغذية الراجعة: ${esc(act.feedback)}</p>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <div class="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-sm">
+                <h4 class="font-extrabold text-slate-900 text-base">الأنشطة المعتمدة في الدرس (${(lesson.activities || []).length})</h4>
+                ${(lesson.activities || []).length === 0 ? `
+                  <p class="text-sm text-slate-500 text-center py-8">لم تعتمد أي أنشطة بعد. استخدم مولد الأنشطة الذكي على اليمين.</p>
+                ` : (lesson.activities || []).map((act, idx) => `
+                  <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <span class="text-xs font-bold text-indigo-600">نشاط ${idx + 1} • ${esc(ACTIVITY_TYPES.find((t) => t.id === act.type)?.label || act.type)}</span>
+                      <p class="font-bold text-slate-800 text-sm">${esc(act.question)}</p>
+                    </div>
+                    <button onclick="removeApprovedActivity('${act.id}')" class="p-2 rounded-xl text-red-500 hover:bg-red-50 shrink-0" title="حذف النشاط">🗑️</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // TAB 5: VISUAL PREVIEW & REORDER
+      if (state.activeTab === 'visual') {
+        const frameWidth = state.previewDevice === 'mobile' ? 'max-w-sm' : state.previewDevice === 'tablet' ? 'max-w-2xl' : 'max-w-5xl';
+        tabBodyHtml = `
+          <div class="space-y-5">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between flex-wrap gap-3 shadow-sm">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold text-slate-600">جهاز المعاينة:</span>
+                ${[
+                  { id: 'desktop', label: '🖥️ كمبيوتر' },
+                  { id: 'tablet', label: '📱 جهاز لوحي' },
+                  { id: 'mobile', label: '📲 هاتف' }
+                ].map((d) => `
+                  <button onclick="state.previewDevice='${d.id}'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold transition ${state.previewDevice === d.id ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${d.label}</button>
+                `).join('')}
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="handleAddManualQR()" class="px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100">＋ إضافة رمز QR</button>
+                <button onclick="openStudentPreview()" class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold">👁️ معاينة كما يراه الطالب</button>
+              </div>
+            </div>
+
+            <div class="mx-auto bg-white rounded-3xl border-2 border-indigo-100 shadow-lg p-6 sm:p-8 transition-all duration-300 space-y-4 ${frameWidth}">
+              <div class="border-b border-slate-100 pb-4">
+                <span class="text-xs font-bold text-indigo-600">${esc(lesson.subject)} • ${esc(lesson.grade)}</span>
+                <h2 class="text-2xl font-extrabold text-slate-900 mt-1">${esc(lesson.title)}</h2>
+              </div>
+              ${(lesson.blocks || []).map((block, bIdx) => `
+                <div class="group relative p-4 rounded-2xl border border-transparent hover:border-indigo-200 hover:bg-indigo-50/20 transition">
+                  <div class="flex items-center justify-end gap-1 mb-2">
+                    <button onclick="moveBlock(${bIdx}, -1)" ${bIdx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-indigo-50 disabled:opacity-30 text-xs">↑</button>
+                    <button onclick="moveBlock(${bIdx}, 1)" ${bIdx === lesson.blocks.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-indigo-50 disabled:opacity-30 text-xs">↓</button>
+                  </div>
+                  ${block.type === 'table' ? `
+                    <div class="overflow-x-auto"><table class="w-full border-collapse border border-slate-200 text-xs"><tbody>${(block.rows || []).map((r) => `<tr>${r.map((c) => `<td class="border border-slate-200 p-2">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+                  ` : `
+                    <div class="${block.type === 'heading' ? 'font-extrabold text-lg text-indigo-900' : 'text-slate-700 leading-loose'}">
+                      ${(block.segments || []).map((seg) => {
+                        if (seg.type === 'text') return `<span>${esc(seg.text)}</span>`;
+                        if (seg.type === 'image') return `<img src="${esc(seg.src)}" alt="مضمنة" class="my-2 max-h-60 rounded-xl" />`;
+                        if (seg.type === 'qr') {
+                          const item = (lesson.interactiveItems || []).find((i) => i.id === seg.itemId);
+                          if (!item) return '';
+                          const qrVal = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+                          const px = lesson.qrSize === 'small' ? 76 : lesson.qrSize === 'large' ? 124 : 96;
+                          return `
+                            <span class="inline-flex items-center gap-3 my-2 mx-1 p-3 rounded-2xl bg-indigo-50 border border-indigo-200 align-middle">
+                              <img data-qr-value="${esc(qrVal)}" data-qr-size="${px}" style="width:${px}px;height:${px}px" alt="QR" class="rounded-lg bg-white p-1 border border-indigo-100" />
+                              <span class="flex flex-col gap-1 text-right">
+                                <span class="text-xs font-extrabold text-indigo-900">${esc(item.title)}</span>
+                                <span class="text-[11px] text-slate-600">${esc(item.promptLabel || '')}</span>
+                                <span class="flex items-center gap-2 pt-1">
+                                  <button onclick="state.editingItemId='${item.id}'; render();" class="text-[11px] font-bold text-indigo-600 hover:underline">تعديل</button>
+                                  <button onclick="state.previewItemId='${item.id}'; render();" class="text-[11px] font-bold text-purple-600 hover:underline">اختبار</button>
+                                  <button onclick="restoreOriginalText('${item.id}')" class="text-[11px] font-bold text-red-600 hover:underline">استعادة</button>
+                                </span>
+                              </span>
+                            </span>
+                          `;
+                        }
+                        return '';
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // TAB 6: PUBLISH & SHARE
+      if (state.activeTab === 'publish') {
+        tabBodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-sm">
+              <div class="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 class="text-lg font-extrabold text-slate-900">نشر الدرس ومشاركته مع الطلاب</h3>
+                  <p class="text-xs text-slate-500">يمكن للطلاب فتح الدرس والتفاعل مع الرموز دون الحاجة لتسجيل الدخول.</p>
+                </div>
+                <span class="px-3 py-1.5 rounded-full text-xs font-bold ${lesson.status === 'published' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
+                  ${lesson.status === 'published' ? '✓ منشور ومتاح' : 'مسودة (اضغط نشر الدرس)'}
+                </span>
+              </div>
+
+              <div class="space-y-4 p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100">
+                <div class="space-y-1.5">
+                  <label class="text-xs font-bold text-indigo-900 block">رابط استضافة المنصة (اختياري - مثل رابط GitHub Pages أو Vercel):</label>
+                  <input type="url" dir="ltr" value="${esc(lesson.customBaseUrl || '')}" oninput="updateLessonField('customBaseUrl', this.value)" placeholder="https://username.github.io/social-lesson" class="w-full rounded-xl border border-indigo-200 bg-white px-3.5 py-2.5 text-xs font-mono text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                  <span class="text-xs font-bold text-slate-700">وضع رموز QR:</span>
+                  <div class="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200">
+                    ${[
+                      { id: 'auto', label: 'تلقائي (ذكي)' },
+                      { id: 'text', label: 'نص/وسائط مباشرة' },
+                      { id: 'url', label: 'رابط ويب (بعد الاستضافة)' }
+                    ].map((m) => `
+                      <button onclick="updateLessonField('qrMode', '${m.id}'); render();" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${(lesson.qrMode || 'auto') === m.id ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}">${m.label}</button>
+                    `).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <label class="text-xs font-bold text-slate-700">الرابط المباشر لصفحة الطالب:</label>
+                <div class="flex items-center gap-2">
+                  <input type="text" readonly value="${esc(publicLessonUrl)}" dir="ltr" class="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-mono text-slate-700" />
+                  <button onclick="copyTextToClipboard('${esc(publicLessonUrl)}', 'تم نسخ رابط الدرس بنجاح!')" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">📋 نسخ الرابط</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+                <button onclick="openGoogleSitesExportModal()" class="py-3 px-4 rounded-xl bg-gradient-to-l from-blue-600 to-indigo-600 hover:opacity-95 text-white font-bold text-xs shadow-sm transition">
+                  🌐 تصدير لـ Google Sites / GitHub
+                </button>
+                <a href="https://wa.me/?text=${encodeURIComponent(`مرحبًا طلابي الأعزاء! إليكم الدرس التفاعلي "${lesson.title}":\n${publicLessonUrl}`)}" target="_blank" rel="noreferrer" class="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs text-center transition">
+                  💬 مشاركة عبر WhatsApp
+                </a>
+                <button onclick="openStudentPreview(); setTimeout(()=>window.print(), 400);" class="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs transition">
+                  🖨️ طباعة الدرس برموز QR
+                </button>
+                <button onclick="openStudentPreview(); setTimeout(()=>window.print(), 400);" class="py-3 px-4 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs transition">
+                  📄 تصدير نسخة PDF
+                </button>
+              </div>
+            </div>
+
+            <div class="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-6 flex flex-col items-center justify-center text-center space-y-4 shadow-sm">
+              <span class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">رمز QR الرئيسي للدرس بالكامل</span>
+              <img data-qr-value="${esc(masterQrValue)}" data-qr-size="210" style="width:210px;height:210px" alt="Master QR" class="rounded-lg bg-white p-1 border border-indigo-100 shadow-sm" />
+              <div>
+                <h4 class="font-extrabold text-slate-900 text-base">${esc(lesson.title)}</h4>
+                <p class="text-xs text-slate-500 mt-1">معرف الدرس: ${esc(lesson.id)}</p>
+              </div>
+              <button onclick="downloadQRPng(buildQRPayload(getActiveLesson(), null, getActiveLesson().qrMode||'auto', getActiveLesson().customBaseUrl||''), 'lesson-${lesson.id}-qr.png')" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">
+                ⬇️ تنزيل الرمز الرئيسي بصيغة PNG
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="min-h-screen bg-slate-50 pb-20">
+          <div class="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm no-print">
+            <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="flex items-center gap-3">
+                <button onclick="state.viewMode='dashboard'; render();" class="p-2 rounded-xl hover:bg-slate-100 text-slate-600 text-sm font-bold">❯ لوحة التحكم</button>
+                <div class="h-6 w-px bg-slate-200"></div>
+                <div>
+                  <h2 class="font-extrabold text-slate-900 text-sm sm:text-base line-clamp-1">${esc(lesson.title || 'درس بدون عنوان')}</h2>
+                  <span class="text-xs text-slate-500">${lesson.status === 'published' ? '🟢 منشور للطلاب' : '🟡 مسودة قيد الإعداد'}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <button onclick="openStudentPreview()" class="px-3.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs sm:text-sm font-bold">👁️ معاينة كما يراه الطالب</button>
+                <button onclick="persistActiveLesson(false)" class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs sm:text-sm font-bold">☁️ حفظ كمسودة</button>
+                <button onclick="persistActiveLesson(true)" class="px-4 py-2 rounded-xl bg-gradient-to-l from-blue-600 to-indigo-600 hover:opacity-95 text-white text-xs sm:text-sm font-bold shadow-sm">🚀 نشر الدرس</button>
+              </div>
+            </div>
+            <div class="max-w-7xl mx-auto px-4 overflow-x-auto">
+              <div class="flex items-center gap-1 min-w-max">
+                ${tabs.map((t) => `
+                  <button onclick="state.activeTab='${t.id}'; render();" class="px-4 py-3 text-xs sm:text-sm font-bold border-b-2 transition ${state.activeTab === t.id ? 'border-indigo-600 text-indigo-700 bg-indigo-50/40' : 'border-transparent text-slate-500 hover:text-slate-800'}">${esc(t.label)}</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+          <div class="max-w-7xl mx-auto px-4 pt-6">${tabBodyHtml}</div>
+        </div>
+      `;
+    }
+
+    // Editor Helper Callbacks
+    async function handleCoverFile(file) {
+      if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        showToast('يُرجى اختيار صورة بصيغة JPG أو PNG أو WEBP فقط.', 'error');
+        return;
+      }
+      try {
+        const compressed = await compressImageFile(file, 1200, 0.82);
+        updateLessonField('coverImage', compressed);
+        showToast('تم رفع صورة الغلاف بنجاح.');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function lessonColorMapChange(colorKey, val) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      lesson.colorMap = { ...(lesson.colorMap || DEFAULT_COLOR_MAP), [colorKey]: val };
+    }
+
+    function toggleAIType(typeId) {
+      if (state.selectedAITypes.includes(typeId)) {
+        state.selectedAITypes = state.selectedAITypes.filter((x) => x !== typeId);
+      } else {
+        state.selectedAITypes.push(typeId);
+      }
+      render();
+    }
+
+    function approveAIActivity(actId) {
+      const lesson = getActiveLesson();
+      const act = state.pendingAIActivities.find((x) => x.id === actId);
+      if (!lesson || !act) return;
+      lesson.activities = [...(lesson.activities || []), act];
+      state.pendingAIActivities = state.pendingAIActivities.filter((x) => x.id !== actId);
+      showToast('تمت الموافقة على النشاط وإضافته للدرس.');
+      render();
+    }
+
+    function removeApprovedActivity(actId) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      lesson.activities = (lesson.activities || []).filter((x) => x.id !== actId);
+      render();
+    }
+
+    function openStudentPreview() {
+      state.publicStudentLesson = null;
+      state.standaloneItemId = null;
+      state.activeSectionIdx = 0;
+      state.lessonFinished = false;
+      state.viewMode = 'student';
+      render();
+    }
+
+    // =========================================================================
+    // 11. STUDENT LESSON VIEW (READ-ONLY & INTERACTIVE)
+    // =========================================================================
+    function renderStudentView() {
+      const lesson = state.publicStudentLesson || getActiveLesson();
+      if (!lesson) return renderDashboard();
+
+      const sections = [
+        { id: 'intro', title: 'الغلاف والأهداف التمهيدية', type: 'intro' },
+        { id: 'content', title: 'محتوى الدرس التفاعلي', type: 'content' }
+      ];
+      if ((lesson.activities || []).length > 0) {
+        sections.push({ id: 'activities', title: 'الأنشطة والتقويم التفاعلي', type: 'activities' });
+      }
+      sections.push({ id: 'summary', title: 'ملخص الدرس والإنهاء', type: 'summary' });
+
+      if (state.activeSectionIdx >= sections.length) state.activeSectionIdx = 0;
+      const currentSection = sections[state.activeSectionIdx];
+      const qrPixelSize = lesson.qrSize === 'small' ? 96 : lesson.qrSize === 'large' ? 168 : 130;
+
+      const totalQRs = (lesson.interactiveItems || []).length;
+      const secProg = ((state.activeSectionIdx + 1) / sections.length) * 60;
+      const qrProg = totalQRs > 0 ? (Object.keys(state.visitedQRs).length / totalQRs) * 40 : 40;
+      const progressPercent = Math.min(100, Math.round(state.lessonFinished ? 100 : secProg + qrProg));
+
+      let mainContentHtml = '';
+
+      if (currentSection.type === 'intro') {
+        mainContentHtml = `
+          <div class="bg-white rounded-3xl border border-indigo-100 shadow-sm overflow-hidden">
+            ${lesson.coverImage ? `<img src="${esc(lesson.coverImage)}" alt="${esc(lesson.title)}" class="w-full h-56 sm:h-72 object-cover" />` : `
+              <div class="w-full h-48 bg-gradient-to-l from-blue-600 via-indigo-600 to-purple-600 p-8 flex flex-col justify-end text-white">
+                <span class="text-xs font-semibold text-indigo-100 mb-1">${esc(lesson.subject)} • ${esc(lesson.grade)}</span>
+                <h2 class="text-2xl sm:text-3xl font-extrabold">${esc(lesson.title)}</h2>
+              </div>
+            `}
+            <div class="p-6 sm:p-8 space-y-6">
+              <div class="flex flex-wrap items-center gap-2 text-xs font-bold">
+                <span class="px-3 py-1.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">${esc(lesson.subject)}</span>
+                <span class="px-3 py-1.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">${esc(lesson.grade)}</span>
+                ${lesson.unit ? `<span class="px-3 py-1.5 rounded-full bg-slate-100 text-slate-700">${esc(lesson.unit)}</span>` : ''}
+                ${lesson.teacherName ? `<span class="px-3 py-1.5 rounded-full bg-indigo-50 text-indigo-700">إعداد: ${esc(lesson.teacherName)}</span>` : ''}
+              </div>
+              ${lesson.coverImage ? `<h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900">${esc(lesson.title)}</h2>` : ''}
+              ${lesson.intro ? `<div class="bg-indigo-50/50 border border-indigo-100 rounded-2xl p-5"><h3 class="text-sm font-bold text-indigo-700 mb-2">مقدمة تمهيدية</h3><p class="text-slate-700 leading-loose">${esc(lesson.intro)}</p></div>` : ''}
+              ${(lesson.objectives || []).filter(Boolean).length > 0 ? `
+                <div>
+                  <h3 class="text-base font-bold text-slate-900 mb-3">🎯 الأهداف التعليمية للدرس</h3>
+                  <ul class="space-y-2.5">
+                    ${(lesson.objectives || []).filter(Boolean).map((obj, idx) => `
+                      <li class="flex items-start gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-slate-700">
+                        <span class="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>
+                        <span>${esc(obj)}</span>
+                      </li>
+                    `).join('')}
+                  </ul>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      } else if (currentSection.type === 'content') {
+        mainContentHtml = `
+          <div class="bg-white rounded-3xl border border-indigo-100 shadow-sm p-6 sm:p-8 space-y-6">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-4 flex-wrap gap-2">
+              <h2 class="text-xl font-extrabold text-slate-900">📖 محتوى الدرس التفاعلي</h2>
+              <span class="text-xs font-semibold text-indigo-600 bg-indigo-50 px-3 py-1.5 rounded-full">انقر على أي رمز QR أو امسحه بهاتفك لاكتشاف المحتوى المخفي</span>
+            </div>
+            ${(lesson.blocks || []).length === 0 ? `<p class="text-slate-500 text-center py-10">لا يوجد محتوى نصي في هذا الدرس بعد.</p>` : `
+              <div class="space-y-5 leading-loose text-slate-800">
+                ${(lesson.blocks || []).map((block) => {
+                  if (block.type === 'table') {
+                    return `<div class="overflow-x-auto my-4"><table class="w-full border-collapse border border-slate-200 rounded-xl overflow-hidden text-sm"><tbody>${(block.rows || []).map((r, ri) => `<tr class="${ri === 0 ? 'bg-indigo-50 font-bold' : 'bg-white'}">${r.map((c) => `<td class="border border-slate-200 p-3">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+                  }
+                  const cls = block.type === 'heading'
+                    ? (block.level === 1 ? 'text-2xl font-extrabold text-indigo-900 pt-2' : 'text-xl font-bold text-indigo-800 pt-2 border-r-4 border-indigo-500 pr-3')
+                    : (block.isListItem ? 'pr-4 relative before:content-["•"] before:text-indigo-600 before:font-bold before:absolute before:right-0' : '');
+                  const segs = (block.segments || []).map((seg) => {
+                    if (seg.type === 'text') {
+                      return `<span class="${seg.bold ? 'font-bold' : ''} ${seg.italic ? 'italic' : ''} ${seg.underline ? 'underline' : ''}">${esc(seg.text)}</span>`;
+                    }
+                    if (seg.type === 'image') {
+                      return `<img src="${esc(seg.src)}" alt="صورة تعليمية" onclick="openLightbox('${esc(seg.src)}', 'صورة مضمنة في الدرس')" class="my-4 max-h-80 rounded-2xl border border-slate-200 shadow-sm cursor-zoom-in mx-auto" />`;
+                    }
+                    if (seg.type === 'qr') {
+                      const item = (lesson.interactiveItems || []).find((i) => i.id === seg.itemId);
+                      if (!item) return '';
+                      const qrVal = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+                      const visited = !!state.visitedQRs[item.id];
+                      return `
+                        <span onclick="state.visitedQRs['${item.id}']=true; state.openedItemId='${item.id}'; render();" class="inline-flex flex-col sm:flex-row items-center gap-3 my-3 mx-1.5 p-3.5 rounded-2xl bg-gradient-to-l from-indigo-50 via-white to-purple-50 border-2 border-indigo-200 hover:border-indigo-500 shadow-sm hover:shadow-md transition cursor-pointer align-middle">
+                          <img data-qr-value="${esc(qrVal)}" data-qr-size="${qrPixelSize}" style="width:${qrPixelSize}px;height:${qrPixelSize}px" alt="QR" class="rounded-lg bg-white p-1 border border-indigo-100 shadow-sm" />
+                          <span class="flex flex-col items-center sm:items-start text-center sm:text-right gap-1 max-w-[210px]">
+                            <span class="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-100/80 px-2.5 py-0.5 rounded-full">عنصر تفاعلي #${item.index} ${visited ? '✓' : ''}</span>
+                            <span class="text-sm font-bold text-slate-900 leading-snug">${esc(item.promptLabel || 'امسح الرمز لتكتشف المزيد')}</span>
+                            <span class="text-xs text-purple-600 font-semibold underline">اضغط هنا للفتح مباشرة</span>
+                          </span>
+                        </span>
+                      `;
+                    }
+                    return '';
+                  }).join('');
+                  return `<div class="${cls}">${segs}</div>`;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (currentSection.type === 'activities') {
+        mainContentHtml = `
+          <div class="space-y-5">
+            <div class="bg-gradient-to-l from-indigo-600 to-purple-600 rounded-3xl p-6 text-white flex items-center justify-between flex-wrap gap-4">
+              <div>
+                <h2 class="text-xl font-extrabold mb-1">✨ الأنشطة والتقويم التفاعلي</h2>
+                <p class="text-sm text-indigo-100">اختبر فهمك للدرس واحصل على تغذية راجعة فورية لكل سؤال!</p>
+              </div>
+              <div class="bg-white/15 backdrop-blur px-4 py-2 rounded-2xl text-sm font-bold">
+                أنجزت ${Object.keys(state.completedActs).length} من ${(lesson.activities || []).length}
+              </div>
+            </div>
+            ${(lesson.activities || []).map((act, idx) => renderStudentActivityHtml(act, idx)).join('')}
+          </div>
+        `;
+      } else {
+        mainContentHtml = `
+          <div class="bg-white rounded-3xl border border-indigo-100 shadow-sm p-6 sm:p-8 space-y-6">
+            <h2 class="text-xl font-extrabold text-slate-900">🏆 ملخص الدرس</h2>
+            <p class="text-slate-700 leading-loose bg-slate-50 p-5 rounded-2xl border border-slate-100">${esc(lesson.summary || 'أحسنت في متابعة جميع أجزاء الدرس واستكشاف الرموز التفاعلية!')}</p>
+            ${!state.lessonFinished ? `
+              <div class="text-center pt-4">
+                <button onclick="state.lessonFinished=true; render();" class="px-8 py-3.5 rounded-2xl bg-gradient-to-l from-emerald-500 to-teal-600 hover:opacity-95 text-white font-extrabold text-base shadow-lg transition">✅ إنهاء الدرس بنجاح</button>
+              </div>
+            ` : `
+              <div class="bg-gradient-to-l from-emerald-50 to-indigo-50 border-2 border-emerald-200 rounded-2xl p-6 text-center space-y-3">
+                <div class="text-4xl">🎉</div>
+                <h3 class="text-xl font-extrabold text-emerald-900">رائع! لقد أتممت دراسة «${esc(lesson.title)}» بنجاح</h3>
+                <p class="text-sm text-slate-600">استكشفت ${Object.keys(state.visitedQRs).length} من ${totalQRs} عنصرًا تفاعليًا.</p>
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="min-h-screen bg-gradient-to-b from-slate-50 via-white to-indigo-50/30 pb-16">
+          <div class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-indigo-100 shadow-sm no-print">
+            <div class="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="flex items-center gap-3">
+                ${!state.publicStudentLesson ? `
+                  <button onclick="state.viewMode=state.activeLessonId?'editor':'dashboard'; render();" class="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-bold hover:bg-indigo-700 transition shadow-sm">❯ العودة لوضع المعلم</button>
+                ` : ''}
+                <div>
+                  <h1 class="text-sm font-bold text-slate-900 line-clamp-1">${esc(lesson.title)}</h1>
+                  <p class="text-xs text-slate-500">${esc(lesson.subject)} • ${esc(lesson.grade)}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <div class="flex items-center bg-slate-100 rounded-xl p-1">
+                  <button onclick="state.fontScale=Math.max(0.85, +(state.fontScale-0.1).toFixed(2)); render();" class="px-2 py-1 rounded-lg hover:bg-white text-xs font-bold">A-</button>
+                  <span class="px-2 text-xs font-bold text-slate-600">${Math.round(state.fontScale * 100)}%</span>
+                  <button onclick="state.fontScale=Math.min(1.4, +(state.fontScale+0.1).toFixed(2)); render();" class="px-2 py-1 rounded-lg hover:bg-white text-xs font-bold">A+</button>
+                </div>
+                <button onclick="window.print()" class="p-2 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 text-xs font-bold" title="طباعة">🖨️</button>
+              </div>
+            </div>
+            <div class="max-w-5xl mx-auto px-4 pb-2.5">
+              <div class="flex items-center justify-between text-xs font-semibold text-slate-500 mb-1">
+                <span>تقدمك في الدرس</span>
+                <span class="text-indigo-600">${progressPercent}%</span>
+              </div>
+              <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full bg-gradient-to-l from-blue-600 via-indigo-600 to-purple-600 rounded-full transition-all duration-500" style="width:${progressPercent}%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="max-w-5xl mx-auto px-4 pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <aside class="lg:col-span-3 no-print">
+              <div class="bg-white rounded-2xl border border-indigo-100 p-4 shadow-sm sticky top-28 space-y-3">
+                <h3 class="text-xs font-bold text-slate-400 px-2">قائمة محتويات الدرس</h3>
+                <nav class="space-y-1">
+                  ${sections.map((sec, idx) => `
+                    <button onclick="state.activeSectionIdx=${idx}; render();" class="w-full text-right px-3.5 py-2.5 rounded-xl text-sm font-semibold transition flex items-center gap-2.5 ${state.activeSectionIdx === idx ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}">
+                      <span class="w-6 h-6 rounded-lg text-xs flex items-center justify-center font-bold ${state.activeSectionIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'}">${idx + 1}</span>
+                      <span class="truncate">${esc(sec.title)}</span>
+                    </button>
+                  `).join('')}
+                </nav>
+                ${totalQRs > 0 ? `
+                  <div class="pt-3 border-t border-slate-100">
+                    <p class="text-xs font-semibold text-slate-500 px-2 mb-2">الرموز التفاعلية (${Object.keys(state.visitedQRs).length}/${totalQRs})</p>
+                    <div class="flex flex-wrap gap-1.5 px-2">
+                      ${(lesson.interactiveItems || []).map((it) => `
+                        <button onclick="state.visitedQRs['${it.id}']=true; state.openedItemId='${it.id}'; render();" class="w-8 h-8 rounded-lg text-xs font-bold border transition ${state.visitedQRs[it.id] ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-400'}">${it.index}</button>
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            </aside>
+
+            <main class="lg:col-span-9 space-y-6" style="font-size:${state.fontScale}rem">
+              ${mainContentHtml}
+              <div class="flex items-center justify-between pt-2 no-print">
+                <button ${state.activeSectionIdx === 0 ? 'disabled' : ''} onclick="state.activeSectionIdx=Math.max(0, state.activeSectionIdx-1); window.scrollTo({top:0,behavior:'smooth'}); render();" class="px-5 py-3 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-sm hover:bg-slate-50 disabled:opacity-40 shadow-sm">❯ السابق</button>
+                <span class="text-xs font-bold text-slate-400">${state.activeSectionIdx + 1} / ${sections.length}</span>
+                <button ${state.activeSectionIdx === sections.length - 1 ? 'disabled' : ''} onclick="state.activeSectionIdx=Math.min(${sections.length - 1}, state.activeSectionIdx+1); window.scrollTo({top:0,behavior:'smooth'}); render();" class="px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm disabled:opacity-40 shadow-sm">التالي ❮</button>
+              </div>
+            </main>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderStudentActivityHtml(act, idx) {
+      const typeLabel = ACTIVITY_TYPES.find((t) => t.id === act.type)?.label || 'نشاط تفاعلي';
+      let body = '';
+      if (act.type === 'mcq' && Array.isArray(act.options)) {
+        body = `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${act.options.map((opt, oIdx) => `
+          <button onclick="checkStudentAct('${act.id}', ${oIdx === act.correctIndex}, '${esc(act.feedback || '')}', '')" class="text-right p-4 rounded-xl border-2 border-slate-200 hover:border-indigo-400 bg-white text-slate-700 text-sm font-semibold transition flex items-center gap-3">
+            <span class="w-7 h-7 rounded-lg bg-slate-100 flex items-center justify-center text-xs font-bold shrink-0">${oIdx + 1}</span>
+            <span>${esc(opt)}</span>
+          </button>
+        `).join('')}</div>`;
+      } else if (act.type === 'true_false') {
+        body = `<div class="grid grid-cols-2 gap-3 max-w-md">
+          <button onclick="checkStudentAct('${act.id}', ${act.correctBool === true}, '${esc(act.feedback || '')}', '')" class="p-4 rounded-xl border-2 border-slate-200 hover:border-indigo-400 font-bold text-sm text-slate-700">عبارة صحيحة ✓</button>
+          <button onclick="checkStudentAct('${act.id}', ${act.correctBool === false}, '${esc(act.feedback || '')}', '')" class="p-4 rounded-xl border-2 border-slate-200 hover:border-indigo-400 font-bold text-sm text-slate-700">عبارة خاطئة ✗</button>
+        </div>`;
+      } else {
+        body = `
+          <textarea id="open-ans-${act.id}" rows="3" placeholder="اكتب إجابتك وتفسيرك هنا..." class="w-full rounded-xl border border-slate-200 p-3.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50"></textarea>
+          <button onclick="checkStudentAct('${act.id}', true, '${esc(act.feedback || '')}', '${esc(act.modelAnswer || '')}')" class="px-5 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-purple-600 text-white text-sm font-bold shadow-sm">تحقق من الإجابة</button>
+        `;
+      }
+      return `
+        <div class="bg-white rounded-2xl border border-indigo-100 shadow-sm p-5 sm:p-6 space-y-4">
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-purple-50 text-purple-700 border border-purple-200">✨ نشاط ${idx + 1}: ${esc(typeLabel)}</span>
+          <h4 class="text-base sm:text-lg font-bold text-slate-900 leading-relaxed">${esc(act.question)}</h4>
+          ${body}
+          <div id="act-fb-${act.id}" class="hidden p-4 rounded-xl text-sm leading-relaxed border"></div>
+        </div>
+      `;
+    }
+
+    function checkStudentAct(actId, isOk, feedback, modelAnswer) {
+      state.completedActs[actId] = isOk;
+      const box = document.getElementById(`act-fb-${actId}`);
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.className = `p-4 rounded-xl text-sm leading-relaxed border ${isOk ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`;
+      box.innerHTML = `<p class="font-bold mb-1">${isOk ? '🎉 أحسنت! إجابة موفقة:' : '💡 حاول مراجعة الفكرة:'}</p><p>${esc(feedback)}</p>${modelAnswer ? `<p class="mt-2 pt-2 border-t border-current/15"><strong>الإجابة النموذجية:</strong> ${esc(modelAnswer)}</p>` : ''}`;
+    }
+
+    // =========================================================================
+    // 12. MAIN RENDER LOOP & INITIALIZATION
+    // =========================================================================
+    function render() {
+      const appEl = document.getElementById('app');
+      if (!appEl) return;
+
+      if (state.viewMode === 'student') {
+        appEl.innerHTML = renderStudentView();
+      } else if (state.viewMode === 'editor') {
+        appEl.innerHTML = renderEditor();
+      } else {
+        appEl.innerHTML = renderDashboard();
+      }
+
+      // Render active modals
+      const modalContainer = document.getElementById('modal-container');
+      const lesson = state.publicStudentLesson || getActiveLesson();
+      if (modalContainer && lesson) {
+        if (state.editingItemId) {
+          const item = (lesson.interactiveItems || []).find((i) => i.id === state.editingItemId);
+          modalContainer.innerHTML = renderItemEditorModal(lesson, item);
+        } else if (state.previewItemId) {
+          const item = (lesson.interactiveItems || []).find((i) => i.id === state.previewItemId);
+          modalContainer.innerHTML = renderInteractiveItemViewerModal(item);
+        } else if (state.openedItemId) {
+          const item = (lesson.interactiveItems || []).find((i) => i.id === state.openedItemId);
+          modalContainer.innerHTML = renderInteractiveItemViewerModal(item);
+        }
+      }
+
+      // Hydrate all QR code images
+      renderAllQRCodes();
+    }
+
+    window.onCloudSyncModuleLoaded = () => {
+      if (window.CloudSync) {
+        window.CloudSync.init((fetchedLessons) => {
+          state.lessons = fetchedLessons;
+          render();
+        });
+      }
+    };
+
+    window.addEventListener('DOMContentLoaded', () => {
+      // Check URL params (?lesson=...&item=...) for direct student link
+      const params = new URLSearchParams(window.location.search);
+      const qLessonId = params.get('lesson');
+      const qItemId = params.get('item');
+      if (qLessonId) {
+        const match = state.lessons.find((l) => l.id === qLessonId);
+        if (match) {
+          state.publicStudentLesson = match;
+          state.openedItemId = qItemId || null;
+          state.viewMode = 'student';
+        }
+      }
+      render();
+    });
+  </script>
+</body>
+</html>
