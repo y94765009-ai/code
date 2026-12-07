@@ -902,10 +902,51 @@
       return hash ? (base + '#qr=' + hash) : base;
     }
 
+    function buildSelfContainedLessonUrl(lesson, customBaseUrl) {
+      const base = buildPublicUrl(lesson.id, null, customBaseUrl);
+      const slimLesson = {
+        id: lesson.id,
+        title: lesson.title || 'درس تفاعلي',
+        subject: lesson.subject || 'الدراسات الاجتماعية',
+        grade: lesson.grade || '',
+        semester: lesson.semester || '',
+        unit: lesson.unit || '',
+        teacherName: lesson.teacherName || '',
+        intro: (lesson.intro || '').slice(0, 240),
+        summary: (lesson.summary || '').slice(0, 240),
+        objectives: (lesson.objectives || []).filter(Boolean).slice(0, 5),
+        qrSize: lesson.qrSize || 'medium',
+        blocks: (lesson.blocks || []).slice(0, 25),
+        interactiveItems: (lesson.interactiveItems || []).map(function (it) {
+          return {
+            id: it.id,
+            index: it.index,
+            title: it.title || '',
+            promptLabel: it.promptLabel || '',
+            contentType: it.contentType || 'text',
+            textContent: (it.textContent || it.originalText || '').slice(0, 260),
+            explanation: (it.explanation || '').slice(0, 140),
+            examples: (it.examples || '').slice(0, 140),
+            hostedImageUrl: it.hostedImageUrl || '',
+            externalImageUrl: it.externalImageUrl || '',
+            hostedMediaUrl: it.hostedMediaUrl || '',
+            externalMediaUrl: it.externalMediaUrl || '',
+            imageTitle: it.imageTitle || '',
+            imageDescription: (it.imageDescription || '').slice(0, 140),
+            videoName: it.videoName || ''
+          };
+        }),
+        activities: (lesson.activities || []).slice(0, 6)
+      };
+      const hash = encodeSharePayload(slimLesson);
+      return hash && hash.length < 1800 ? (base + '#lesson=' + hash) : base;
+    }
+
     function buildQRPayload(lesson, item, qrMode, customBaseUrl) {
       qrMode = qrMode || 'auto';
       customBaseUrl = customBaseUrl || '';
       const hasCustomDomain = Boolean(customBaseUrl.trim());
+      // Use direct readable text ONLY when explicitly forced to 'text' or when hosted in an unreachable sandbox without a custom URL
       const useDirectText = qrMode === 'text' || (qrMode === 'auto' && isSandboxHost() && !hasCustomDomain);
 
       if (item) {
@@ -913,20 +954,22 @@
         const directImgUrl = (item.externalImageUrl || item.hostedImageUrl || (type === 'image' ? (item.externalMediaUrl || item.hostedMediaUrl) : '') || '').trim();
         const directVidUrl = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
 
-        // Single-type image or video opens the direct media URL immediately on scan
+        // 1. Video type with direct link -> opens video immediately
         if (type === 'video' && directVidUrl) {
           return /^https?:\/\//i.test(directVidUrl) ? directVidUrl : ('https://' + directVidUrl);
         }
-        if (type === 'image' && directImgUrl) {
+        // 2. Image type with direct link -> opens image immediately (unless it has extra title/description & hosted URL mode is active)
+        if (type === 'image' && directImgUrl && (useDirectText || (!item.imageTitle && !item.imageDescription))) {
           return /^https?:\/\//i.test(directImgUrl) ? directImgUrl : ('https://' + directImgUrl);
         }
 
-        // Multimedia ALWAYS opens the self-contained interactive card when hosted/URL mode is active
-        // so text + image + video all appear together!
+        // 3. Hosted / GitHub Pages / Custom Domain mode -> ALL types (text, image with details, video fallback, multimedia)
+        // generate a self-contained #qr=... URL that opens the standalone student card directly!
         if (!useDirectText) {
           return buildSelfContainedItemUrl(lesson, item, customBaseUrl);
         }
 
+        // 4. Sandbox direct-text mode (when scanning from inside Gemini preview before GitHub deployment)
         const lines = [
           '📚 ' + (lesson.title || 'درس تفاعلي'),
           '🔹 ' + (item.title || ('عنصر تفاعلي #' + item.index))
@@ -951,8 +994,9 @@
         return combined.length > 380 ? (combined.slice(0, 377) + '...') : combined;
       }
 
+      // Master Lesson QR Code
       if (!useDirectText) {
-        return buildPublicUrl(lesson.id, null, customBaseUrl);
+        return buildSelfContainedLessonUrl(lesson, customBaseUrl);
       }
 
       const masterLines = [
@@ -1330,7 +1374,7 @@
         { id: 'publish', label: '6. النشر والمشاركة' }
       ];
 
-      const publicUrl = buildPublicUrl(lesson.id, null, lesson.customBaseUrl || '');
+      const publicUrl = buildSelfContainedLessonUrl(lesson, lesson.customBaseUrl || '');
       const masterQrValue = buildQRPayload(lesson, null, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
 
       let tabBody = '';
@@ -2739,6 +2783,11 @@
     function render() {
       const appEl = document.getElementById('app');
       if (!appEl) return;
+      // Guard: Never show Teacher Dashboard when accessed via a shared student/QR link
+      const hasSharedParam = /(?:\?|&)(?:lesson|item)=/.test(window.location.search) || /^#(?:qr|lesson)=/.test(window.location.hash);
+      if (hasSharedParam && state.viewMode === 'dashboard') {
+        state.viewMode = 'student';
+      }
       if (state.viewMode === 'student') {
         appEl.innerHTML = renderStudentView();
       } else if (state.viewMode === 'editor') {
@@ -2784,6 +2833,7 @@
 
       const hashStr = window.location.hash || '';
       const qrHashMatch = hashStr.match(/qr=([^&]+)/);
+      const lessonHashMatch = hashStr.match(/lesson=([^&]+)/);
       const params = new URLSearchParams(window.location.search);
       const qLessonId = params.get('lesson');
       const qItemId = params.get('item');
@@ -2825,6 +2875,14 @@
           state.isStandaloneItemScan = true;
           state.viewMode = 'student';
         }
+      } else if (lessonHashMatch && lessonHashMatch[1]) {
+        const decodedLesson = decodeSharePayload(lessonHashMatch[1]);
+        if (decodedLesson) {
+          state.publicStudentLesson = decodedLesson;
+          state.openedItemId = qItemId || null;
+          state.isStandaloneItemScan = Boolean(qItemId);
+          state.viewMode = 'student';
+        }
       } else if (qLessonId) {
         const match = state.lessons.find(function (l) { return l.id === qLessonId; });
         if (match) {
@@ -2835,9 +2893,10 @@
         } else {
           state.publicStudentLesson = {
             id: qLessonId,
-            title: 'جارٍ تحميل المحتوى التفاعلي...',
+            title: 'درس تفاعلي منشور',
             subject: 'الدراسات الاجتماعية',
             grade: 'المرحلة الإعدادية',
+            intro: 'مرحبًا بك! يبدو أن هذا الرابط فُتح من جهاز جديد. لمشاركة الدرس كاملًا عبر الأجهزة، انسخ الرابط من تبويب «النشر والمشاركة» أو امسح رمز QR الخاص بكل فقرة.',
             blocks: [],
             interactiveItems: [],
             activities: []
