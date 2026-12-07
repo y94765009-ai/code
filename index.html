@@ -1458,31 +1458,34 @@
           '<div class="space-y-6">' +
             '<div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex items-center justify-between flex-wrap gap-4 shadow-sm">' +
               '<div>' +
-                '<h3 class="text-base sm:text-lg font-extrabold text-slate-900">إدارة الأجزاء التفاعلية ورموز QR</h3>' +
-                '<p class="text-xs text-slate-500">اختر نوع المحتوى لكل جزء مظلل، وارفع الوسائط الحقيقية، وولّد رمز QR فريدًا لكل عنصر.</p>' +
+                '<h3 class="text-base sm:text-lg font-extrabold text-slate-900">إدارة الأجزاء التفاعلية ورموز QR (' + items.length + ')</h3>' +
+                '<p class="text-xs text-slate-500">يمكنك حذف أي رمز QR أو إضافة عدد غير محدود من الرموز وتحديد موضعها داخل الدرس بحرية.</p>' +
               '</div>' +
-              '<div class="flex items-center gap-3 flex-wrap">' +
+              '<div class="flex items-center gap-2.5 flex-wrap">' +
                 '<div class="flex items-center gap-1.5 bg-slate-100 rounded-xl px-3 py-1.5">' +
                   '<span class="text-xs font-bold text-slate-600">حجم QR:</span>' +
                   ['small', 'medium', 'large'].map(function (sz) {
                     return '<button onclick="updateActiveLesson({qrSize:\'' + sz + '\'}); render();" class="px-2.5 py-1 rounded-lg text-xs font-bold ' + ((lesson.qrSize || 'medium') === sz ? 'bg-indigo-600 text-white' : 'text-slate-600') + '">' + (sz === 'small' ? 'صغير' : sz === 'large' ? 'كبير' : 'متوسط') + '</button>';
                   }).join('') +
                 '</div>' +
-                '<button onclick="addManualQR()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">➕ إضافة رمز QR يدويًا</button>' +
+                (items.length > 0 ? '<button onclick="deleteAllQRs()" class="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-xs font-bold transition">🗑️ حذف جميع الرموز</button>' : '') +
+                '<button onclick="addManualQR()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition">➕ إضافة رمز QR جديد</button>' +
               '</div>' +
             '</div>' +
 
             (items.length === 0 ? (
               '<div class="bg-white rounded-3xl border border-dashed border-slate-300 p-12 text-center space-y-3">' +
                 '<div class="text-4xl">🏁</div>' +
-                '<h4 class="font-bold text-slate-700">لا توجد أجزاء مظللة بعد</h4>' +
-                '<p class="text-sm text-slate-500">ارفع ملف Word يحتوي على أجزاء مظللة، أو أضف رمز QR يدويًا من الزر أعلاه.</p>' +
+                '<h4 class="font-bold text-slate-700">لا توجد رموز QR حاليًا</h4>' +
+                '<p class="text-sm text-slate-500">اضغط على زر «إضافة رمز QR جديد» لإضافة أي عدد تريده من الرموز التفاعلية.</p>' +
+                '<button onclick="addManualQR()" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">➕ إضافة أول رمز QR</button>' +
               '</div>'
             ) : (
               '<div class="grid grid-cols-1 md:grid-cols-2 gap-5">' +
                 items.map(function (item) {
                   const cm = HIGHLIGHT_COLORS_META[item.highlightColor] || HIGHLIGHT_COLORS_META.yellow;
                   const qrVal = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
+                  const isManual = item.highlightColor === 'manual' || item.locationLabel === 'مضاف يدويًا';
                   return (
                     '<div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-4">' +
                       '<div class="space-y-3">' +
@@ -1490,11 +1493,14 @@
                           '<div class="space-y-1.5 flex-1">' +
                             '<div class="flex items-center gap-2 flex-wrap">' +
                               '<span class="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center">#' + item.index + '</span>' +
-                              '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold border" style="background:' + cm.bg + '; border-color:' + cm.border + '; color:' + cm.text + ';">تظليل: ' + cm.label + '</span>' +
+                              (isManual
+                                ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 border border-indigo-200 text-indigo-700">مضاف يدويًا</span>'
+                                : '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold border" style="background:' + cm.bg + '; border-color:' + cm.border + '; color:' + cm.text + ';">تظليل: ' + cm.label + '</span>'
+                              ) +
                               '<span class="text-xs text-slate-400 font-semibold">' + esc(item.locationLabel) + '</span>' +
                             '</div>' +
                             '<h4 class="font-extrabold text-slate-900 text-base">' + esc(item.title) + '</h4>' +
-                            '<p class="text-xs text-slate-500 line-clamp-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">«' + esc(item.originalText) + '»</p>' +
+                            (item.originalText && !isManual ? '<p class="text-xs text-slate-500 line-clamp-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">«' + esc(item.originalText) + '»</p>' : '') +
                           '</div>' +
                           '<div class="shrink-0 flex flex-col items-center gap-1">' +
                             '<img data-qr-value="' + esc(qrVal) + '" data-qr-size="86" alt="QR" class="w-[86px] h-[86px] rounded-lg bg-white p-1 border border-indigo-100 shadow-sm" />' +
@@ -1516,7 +1522,10 @@
                           '<button onclick="state.editingItemId=\'' + item.id + '\'; renderModals();" class="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold">✏️ تعديل المحتوى</button>' +
                           '<button onclick="state.previewItemId=\'' + item.id + '\'; renderModals();" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">👁️ معاينة</button>' +
                         '</div>' +
-                        '<button onclick="restoreOriginalText(\'' + item.id + '\')" class="px-2.5 py-2 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50">↩️ استعادة النص</button>' +
+                        '<div class="flex items-center gap-1.5">' +
+                          (!isManual ? '<button onclick="restoreOriginalText(\'' + item.id + '\')" class="px-2.5 py-2 rounded-xl text-xs font-semibold text-amber-700 hover:bg-amber-50" title="استعادة النص الأصلي بدلاً من الرمز">↩️ استعادة النص</button>' : '') +
+                          '<button onclick="deleteQRItem(\'' + item.id + '\')" class="px-3 py-2 rounded-xl text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 transition" title="حذف رمز QR نهائيًا">🗑️ حذف الرمز</button>' +
+                        '</div>' +
                       '</div>' +
                     '</div>'
                   );
@@ -1656,13 +1665,16 @@
                     ((lesson.blocks || []).length === 0 ? (
                       '<div class="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-slate-500 text-sm">لا توجد فقرات بعد. انتقل إلى تبويب «ملف Word والتظليل» لرفع الدرس.</div>'
                     ) : (lesson.blocks || []).map(function (b, bIdx) {
+                      const isStandaloneQRBlock = (b.segments || []).length === 1 && b.segments[0].type === 'qr';
                       return (
                         '<div class="group relative p-4 sm:p-5 rounded-2xl border border-slate-200/80 bg-white hover:border-indigo-300 hover:shadow-sm transition space-y-2">' +
-                          '<div class="flex items-center justify-between">' +
+                          '<div class="flex items-center justify-between flex-wrap gap-2">' +
                             '<span class="text-[11px] font-bold text-slate-400">فقرة ' + (bIdx + 1) + '</span>' +
-                            '<div class="flex gap-1">' +
+                            '<div class="flex items-center gap-1.5">' +
+                              '<button onclick="addManualQR(' + bIdx + ')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold" title="إدراج رمز QR بعد هذه الفقرة">➕ QR هنا</button>' +
                               '<button onclick="moveBlock(' + bIdx + ', -1)" ' + (bIdx === 0 ? 'disabled' : '') + ' class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-xs disabled:opacity-30" title="تحريك لأعلى">⬆️</button>' +
                               '<button onclick="moveBlock(' + bIdx + ', 1)" ' + (bIdx === (lesson.blocks || []).length - 1 ? 'disabled' : '') + ' class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-xs disabled:opacity-30" title="تحريك لأسفل">⬇️</button>' +
+                              (isStandaloneQRBlock ? '<button onclick="deleteQRItem(\'' + b.segments[0].itemId + '\')" class="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 text-[11px] font-bold" title="حذف هذا الرمز">🗑️</button>' : '') +
                             '</div>' +
                           '</div>' +
                           '<div class="text-slate-800 leading-loose text-sm sm:text-base">' + renderBlockHtml(lesson, b, true) + '</div>' +
@@ -2350,61 +2362,85 @@
 
     async function handleItemImageFile(itemId, file) {
       if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        showToast('الصيغ المدعومة للصور هي JPG وJPEG وPNG وWEBP فقط.', 'error');
+        return;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        showToast('حجم الصورة يجب ألا يتجاوز 6 ميجابايت.', 'error');
+        return;
+      }
       try {
         const compressed = await compressImageFile(file, 1000, 0.8);
         updateItemField(itemId, { imageData: compressed, hostedMediaUrl: '' });
         state.mediaLinkStatus[itemId] = 'uploading';
         renderModals();
+        showToast('تم رفع الصورة. جارٍ تجهيز رابط QR مباشر للهاتف...');
 
         const publicUrl = await uploadMediaToPublicHost(file);
         if (publicUrl) {
           updateItemField(itemId, { hostedMediaUrl: publicUrl });
           state.mediaLinkStatus[itemId] = 'ready';
-          showToast('تم ربط الصورة برابط QR مباشر! يمكنك مسح الرمز بهاتفك الآن.');
+          showToast('تم ربط الصورة برابط QR مباشر! امسح الرمز بهاتفك الآن.');
         } else {
           state.mediaLinkStatus[itemId] = 'error';
         }
-        renderModals();
+        if (state.editingItemId === itemId) renderModals();
         render();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'تعذر رفع الصورة.', 'error');
       }
     }
 
     function handleItemVideoFile(itemId, file) {
       if (!file) return;
+      if (!['video/mp4', 'video/webm'].includes(file.type)) {
+        showToast('الصيغ المدعومة للفيديو هي MP4 وWebM فقط.', 'error');
+        return;
+      }
+      if (file.size > 40 * 1024 * 1024) {
+        showToast('حجم الفيديو يجب ألا يتجاوز 40 ميجابايت.', 'error');
+        return;
+      }
       const reader = new FileReader();
       reader.onload = async function () {
         const isSmall = file.size < 650 * 1024;
         const vidUrl = isSmall ? reader.result : URL.createObjectURL(file);
         updateItemField(itemId, { videoData: vidUrl, videoName: file.name, hostedMediaUrl: '' });
         state.mediaLinkStatus[itemId] = 'uploading';
-        renderModals();
+        if (state.editingItemId === itemId) renderModals();
+        showToast('تم تحميل الفيديو. جارٍ توليد رابط QR مباشر للهاتف...');
 
         const publicUrl = await uploadMediaToPublicHost(file);
         if (publicUrl) {
           updateItemField(itemId, { hostedMediaUrl: publicUrl });
           state.mediaLinkStatus[itemId] = 'ready';
-          showToast('تم ربط الفيديو برابط QR مباشر!');
+          showToast('تم ربط الفيديو برابط QR مباشر! امسح الرمز بهاتفك.');
+        } else {
+          state.mediaLinkStatus[itemId] = 'error';
         }
-        renderModals();
+        if (state.editingItemId === itemId) renderModals();
         render();
+      };
+      reader.onerror = function () {
+        showToast('حدث خطأ أثناء قراءة ملف الفيديو.', 'error');
       };
       reader.readAsDataURL(file);
     }
 
-    function addManualQR() {
+    function addManualQR(afterBlockIndex) {
       const lesson = getActiveLesson();
       if (!lesson) return;
       const idx = (lesson.interactiveItems || []).length + 1;
-      const itemId = 'qr-manual-' + Date.now();
+      const itemId = 'qr-manual-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
+      const hasPosition = typeof afterBlockIndex === 'number' && afterBlockIndex >= 0;
       const newItem = {
         id: itemId,
         index: idx,
-        originalText: 'عنصر تفاعلي مضاف يدويًا',
-        highlightColor: 'yellow',
-        locationLabel: 'مضاف يدويًا',
-        title: 'عنصر تفاعلي إضافي #' + idx,
+        originalText: '',
+        highlightColor: 'manual',
+        locationLabel: hasPosition ? ('بعد الفقرة ' + (afterBlockIndex + 1)) : 'نهاية الدرس',
+        title: 'عنصر تفاعلي #' + idx,
         promptLabel: 'امسح الرمز لتكتشف المزيد',
         contentType: 'text',
         textContent: '',
@@ -2419,17 +2455,67 @@
         externalMediaUrl: ''
       };
       const newBlock = {
-        id: 'blk-manual-' + Date.now(),
+        id: 'blk-manual-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
         type: 'paragraph',
         segments: [{ type: 'qr', itemId: itemId }]
       };
+      const nextBlocks = (lesson.blocks || []).slice();
+      if (hasPosition && afterBlockIndex < nextBlocks.length) {
+        nextBlocks.splice(afterBlockIndex + 1, 0, newBlock);
+      } else {
+        nextBlocks.push(newBlock);
+      }
       updateActiveLesson({
         interactiveItems: (lesson.interactiveItems || []).concat([newItem]),
-        blocks: (lesson.blocks || []).concat([newBlock])
+        blocks: nextBlocks
       });
       state.editingItemId = itemId;
       render();
       renderModals();
+    }
+
+    function deleteQRItem(itemId) {
+      const lesson = getActiveLesson();
+      if (!lesson) return;
+      const newBlocks = (lesson.blocks || []).map(function (b) {
+        if (!b.segments) return b;
+        return Object.assign({}, b, {
+          segments: b.segments.filter(function (s) {
+            return !(s.type === 'qr' && s.itemId === itemId);
+          })
+        });
+      }).filter(function (b) {
+        return !b.segments || b.segments.length > 0;
+      });
+      const newItems = (lesson.interactiveItems || [])
+        .filter(function (i) { return i.id !== itemId; })
+        .map(function (it, idx) { return Object.assign({}, it, { index: idx + 1 }); });
+      updateActiveLesson({ blocks: newBlocks, interactiveItems: newItems });
+      showToast('تم حذف رمز QR بنجاح.');
+      render();
+    }
+
+    function deleteAllQRs() {
+      const lesson = getActiveLesson();
+      if (!lesson || !(lesson.interactiveItems || []).length) return;
+      showConfirm(
+        'حذف جميع رموز QR',
+        'هل تريد حذف جميع رموز QR الموجودة في هذا الدرس (' + lesson.interactiveItems.length + ' رموز) للبدء من الصفر وإضافة الرموز التي تريدها؟',
+        'نعم، احذف جميع الرموز',
+        function () {
+          const newBlocks = (lesson.blocks || []).map(function (b) {
+            if (!b.segments) return b;
+            return Object.assign({}, b, {
+              segments: b.segments.filter(function (s) { return s.type !== 'qr'; })
+            });
+          }).filter(function (b) {
+            return !b.segments || b.segments.length > 0;
+          });
+          updateActiveLesson({ blocks: newBlocks, interactiveItems: [] });
+          showToast('تم حذف جميع رموز QR. يمكنك الآن إضافة أي عدد تريده بحرية.');
+          render();
+        }
+      );
     }
 
     function restoreOriginalText(itemId) {
