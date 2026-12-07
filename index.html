@@ -320,6 +320,8 @@
             imageData: '',
             imageTitle: '',
             imageDescription: '',
+            hostedImageUrl: '',
+            externalImageUrl: '',
             videoData: '',
             videoName: '',
             hostedMediaUrl: '',
@@ -340,6 +342,8 @@
             imageData: DEMO_SOCIAL_DIAGRAM_SVG,
             imageTitle: 'الممرات المائية التي يتحكم فيها الوطن العربي',
             imageDescription: 'لاحظ أن مضيق باب المندب يُشرف عليه اليمن وجيبوتي، لذا يُعد ممرًا عربيًا خالصًا، بينما تُعد قناة السويس أهم ممر ملاحي عالمي وتقع بالكامل داخل الأراضي المصرية.',
+            hostedImageUrl: '',
+            externalImageUrl: '',
             videoData: '',
             videoName: '',
             hostedMediaUrl: '',
@@ -360,6 +364,8 @@
             imageData: DEMO_SOCIAL_DIAGRAM_SVG,
             imageTitle: 'دور الممرات المائية في تعزيز الأهمية الاقتصادية',
             imageDescription: 'تحكم الوطن العربي في هذه الممرات جعله حلقة وصل رئيسية بين الشرق والغرب.',
+            hostedImageUrl: '',
+            externalImageUrl: '',
             videoData: '',
             videoName: '',
             hostedMediaUrl: '',
@@ -874,6 +880,8 @@
 
     function buildSelfContainedItemUrl(lesson, item, customBaseUrl) {
       const base = buildPublicUrl(lesson.id, item.id, customBaseUrl);
+      const imgLink = (item.externalImageUrl || item.hostedImageUrl || (item.contentType === 'image' ? (item.externalMediaUrl || item.hostedMediaUrl) : '') || '').trim();
+      const vidLink = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
       const compact = {
         lt: lesson.title || 'درس تفاعلي',
         ls: lesson.subject || '',
@@ -881,12 +889,13 @@
         idx: item.index || 1,
         t: item.title || '',
         ct: item.contentType || 'text',
-        txt: (item.textContent || item.originalText || '').slice(0, 450),
-        exp: (item.explanation || '').slice(0, 250),
-        ex: (item.examples || '').slice(0, 200),
-        img: item.externalMediaUrl || item.hostedMediaUrl || '',
+        txt: (item.textContent || item.originalText || '').slice(0, 420),
+        exp: (item.explanation || '').slice(0, 220),
+        ex: (item.examples || '').slice(0, 180),
+        img: (item.contentType === 'image' || item.contentType === 'multimedia') ? imgLink : '',
         it: item.imageTitle || '',
-        id: (item.imageDescription || '').slice(0, 250),
+        id: (item.imageDescription || '').slice(0, 200),
+        vid: (item.contentType === 'video' || item.contentType === 'multimedia') ? vidLink : '',
         vn: item.videoName || ''
       };
       const hash = encodeSharePayload(compact);
@@ -901,17 +910,21 @@
 
       if (item) {
         const type = item.contentType || 'text';
-        const directMediaUrl = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
+        const directImgUrl = (item.externalImageUrl || item.hostedImageUrl || (type === 'image' ? (item.externalMediaUrl || item.hostedMediaUrl) : '') || '').trim();
+        const directVidUrl = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
 
-        if (!useDirectText) {
-          if (directMediaUrl && type === 'image' && !item.imageTitle && !item.imageDescription) {
-            return /^https?:\/\//i.test(directMediaUrl) ? directMediaUrl : ('https://' + directMediaUrl);
-          }
-          return buildSelfContainedItemUrl(lesson, item, customBaseUrl);
+        // Single-type image or video opens the direct media URL immediately on scan
+        if (type === 'video' && directVidUrl) {
+          return /^https?:\/\//i.test(directVidUrl) ? directVidUrl : ('https://' + directVidUrl);
+        }
+        if (type === 'image' && directImgUrl) {
+          return /^https?:\/\//i.test(directImgUrl) ? directImgUrl : ('https://' + directImgUrl);
         }
 
-        if (directMediaUrl && (type === 'image' || type === 'video' || type === 'multimedia')) {
-          return /^https?:\/\//i.test(directMediaUrl) ? directMediaUrl : ('https://' + directMediaUrl);
+        // Multimedia ALWAYS opens the self-contained interactive card when hosted/URL mode is active
+        // so text + image + video all appear together!
+        if (!useDirectText) {
+          return buildSelfContainedItemUrl(lesson, item, customBaseUrl);
         }
 
         const lines = [
@@ -927,9 +940,11 @@
         if (type === 'image' || type === 'multimedia') {
           if (item.imageTitle) lines.push('🖼️ ' + item.imageTitle);
           if (item.imageDescription) lines.push(item.imageDescription);
+          if (directImgUrl) lines.push('🔗 صورة: ' + directImgUrl);
         }
         if (type === 'video' || type === 'multimedia') {
           if (item.videoName) lines.push('🎬 فيديو: ' + item.videoName);
+          if (directVidUrl) lines.push('▶️ فيديو: ' + directVidUrl);
         }
         if (lines.length === 2 && item.originalText) lines.push(item.originalText);
         const combined = lines.filter(Boolean).join('\n');
@@ -2108,10 +2123,10 @@
                       '<div class="flex items-center justify-between flex-wrap gap-2">' +
                         '<div class="flex gap-2">' +
                           '<label class="px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold cursor-pointer">استبدال الصورة<input type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleItemImageFile(\'' + item.id + '\', this.files[0])" /></label>' +
-                          '<button onclick="updateItemField(\'' + item.id + '\', {imageData:\'\', hostedMediaUrl:\'\'}); delete state.mediaLinkStatus[\'' + item.id + '\']; renderModals();" class="px-3.5 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">حذف الصورة</button>' +
+                          '<button onclick="updateItemField(\'' + item.id + '\', {imageData:\'\', hostedImageUrl:\'\'}); delete state.mediaLinkStatus[\'' + item.id + '_img\']; renderModals();" class="px-3.5 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">حذف الصورة</button>' +
                         '</div>' +
-                        (linkStatus === 'uploading' ? '<span class="text-xs font-bold text-indigo-600">⏳ جارٍ ربط الصورة برابط QR مباشر...</span>' : '') +
-                        ((item.hostedMediaUrl || linkStatus === 'ready') ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">✅ مرتبطة برابط QR مباشر للهاتف</span>' : '') +
+                        (state.mediaLinkStatus[item.id + '_img'] === 'uploading' ? '<span class="text-xs font-bold text-indigo-600">⏳ جارٍ ربط الصورة برابط QR مباشر...</span>' : '') +
+                        ((item.hostedImageUrl || state.mediaLinkStatus[item.id + '_img'] === 'ready') ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">✅ الصورة مرتبطة برابط QR</span>' : '') +
                       '</div>'
                     ) : (
                       '<label class="flex flex-col items-center justify-center p-6 border-2 border-dashed border-emerald-300 bg-emerald-50/40 rounded-2xl cursor-pointer hover:bg-emerald-50">' +
@@ -2123,8 +2138,8 @@
                     '<input type="text" value="' + esc(item.imageTitle || '') + '" oninput="updateItemField(\'' + item.id + '\', {imageTitle: this.value}); refreshModalLiveQR(\'' + item.id + '\');" placeholder="عنوان الصورة التوضيحية" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm" />' +
                     '<textarea rows="2" oninput="updateItemField(\'' + item.id + '\', {imageDescription: this.value}); refreshModalLiveQR(\'' + item.id + '\');" placeholder="وصف تعليمي للصورة..." class="w-full rounded-xl border border-slate-300 p-3 text-sm">' + esc(item.imageDescription || '') + '</textarea>' +
                     '<div>' +
-                      '<label class="block text-xs font-bold text-slate-600 mb-1">رابط صورة مباشر (اختياري — يتعبأ تلقائيًا عند الرفع لفتح الصورة فورًا بالهاتف):</label>' +
-                      '<input type="url" dir="ltr" value="' + esc(item.externalMediaUrl || item.hostedMediaUrl || '') + '" oninput="updateItemField(\'' + item.id + '\', {externalMediaUrl: this.value}); refreshModalLiveQR(\'' + item.id + '\');" placeholder="https://example.com/map.jpg" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono text-left" />' +
+                      '<label class="block text-xs font-bold text-slate-600 mb-1">رابط صورة مباشر (اختياري — يتعبأ تلقائيًا عند الرفع):</label>' +
+                      '<input type="url" dir="ltr" value="' + esc(item.externalImageUrl || item.hostedImageUrl || '') + '" oninput="updateItemField(\'' + item.id + '\', {externalImageUrl: this.value}); refreshModalLiveQR(\'' + item.id + '\');" placeholder="https://example.com/map.jpg" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono text-left" />' +
                     '</div>' +
                   '</div>'
                 ) : '') +
@@ -2136,11 +2151,13 @@
                       '<label class="block text-xs font-bold text-slate-600 mb-1">رابط فيديو مباشر أو رابط YouTube:</label>' +
                       '<input type="url" dir="ltr" value="' + esc(item.externalMediaUrl || item.hostedMediaUrl || '') + '" oninput="updateItemField(\'' + item.id + '\', {externalMediaUrl: this.value}); refreshModalLiveQR(\'' + item.id + '\');" placeholder="https://www.youtube.com/watch?v=..." class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono text-left" />' +
                     '</div>' +
+                    (state.mediaLinkStatus[item.id + '_vid'] === 'uploading' ? '<p class="text-xs font-bold text-cyan-700">⏳ جارٍ رفع الفيديو وتوليد رابط QR مباشر...</p>' : '') +
+                    ((item.hostedMediaUrl || state.mediaLinkStatus[item.id + '_vid'] === 'ready') ? '<p class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">✅ الفيديو مرتبط برابط QR مباشر!</p>' : '') +
                     (item.videoData ? (
                       '<video src="' + item.videoData + '" controls class="w-full max-h-56 rounded-2xl bg-black"></video>' +
                       '<div class="flex items-center justify-between gap-2 flex-wrap">' +
                         '<span class="text-xs text-slate-500">' + esc(item.videoName || '') + '</span>' +
-                        '<button onclick="updateItemField(\'' + item.id + '\', {videoData:\'\', videoName:\'\', hostedMediaUrl:\'\'}); renderModals();" class="px-3 py-1.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold">حذف الفيديو</button>' +
+                        '<button onclick="updateItemField(\'' + item.id + '\', {videoData:\'\', videoName:\'\', hostedMediaUrl:\'\'}); delete state.mediaLinkStatus[\'' + item.id + '_vid\']; renderModals();" class="px-3 py-1.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold">حذف الفيديو</button>' +
                       '</div>'
                     ) : (
                       '<label class="flex flex-col items-center justify-center p-6 border-2 border-dashed border-cyan-300 bg-cyan-50/40 rounded-2xl cursor-pointer hover:bg-cyan-50">' +
@@ -2156,7 +2173,10 @@
                   '<div class="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 flex flex-col sm:flex-row items-center gap-4">' +
                     '<img id="modal-live-qr-img" data-qr-value="' + esc(liveQr) + '" data-qr-size="112" alt="Live QR" class="w-[112px] h-[112px] rounded-xl bg-white p-1.5 border border-indigo-100 shadow-sm" />' +
                     '<div class="flex-1 w-full space-y-1.5 text-right">' +
-                      '<span class="text-xs font-extrabold text-indigo-800 block">🏁 معاينة حية لمحتوى رمز QR:</span>' +
+                      '<div class="flex items-center justify-between flex-wrap gap-1">' +
+                        '<span class="text-xs font-extrabold text-indigo-800">🏁 معاينة حية لمحتوى رمز QR:</span>' +
+                        (/^https?:\/\//i.test(liveQr) ? '<a id="modal-live-qr-link" href="' + esc(liveQr) + '" target="_blank" rel="noreferrer" class="text-[11px] font-bold text-emerald-700 hover:underline">↗️ اختبار فتح الرابط</a>' : '<a id="modal-live-qr-link" href="#" target="_blank" rel="noreferrer" class="hidden text-[11px] font-bold text-emerald-700 hover:underline">↗️ اختبار فتح الرابط</a>') +
+                      '</div>' +
                       '<pre id="modal-live-qr-text" dir="' + (/^https?:\/\//i.test(liveQr) ? 'ltr' : 'rtl') + '" class="text-[11px] text-slate-700 bg-white p-2.5 rounded-xl border border-indigo-100 whitespace-pre-wrap break-all max-h-28 overflow-y-auto font-sans">' + esc(liveQr) + '</pre>' +
                     '</div>' +
                   '</div>' +
@@ -2181,12 +2201,30 @@
           container.innerHTML = '';
           return;
         }
-        const imgSrc = item.imageData || item.hostedMediaUrl || item.externalMediaUrl || '';
+        const imgSrc = item.imageData || item.hostedImageUrl || item.externalImageUrl || '';
         const vidSrc = item.videoData || item.hostedMediaUrl || '';
+        const extVidUrl = item.externalMediaUrl || '';
+        const isYouTube = /youtube\.com|youtu\.be/i.test(extVidUrl || vidSrc);
         const isStandaloneMode = Boolean(state.isStandaloneItemScan);
         const closeAction = isStandaloneMode
           ? 'state.isStandaloneItemScan=false; state.openedItemId=null; renderModals(); render();'
           : 'state.openedItemId=null; state.previewItemId=null; renderModals();';
+
+        let videoBlockHtml = '';
+        if (item.contentType === 'video' || item.contentType === 'multimedia') {
+          if (isYouTube) {
+            const rawYt = extVidUrl || vidSrc;
+            const ytMatch = rawYt.match(/(?:v=|youtu\.be\/|embed\/)([a-zA-Z0-9_-]{11})/);
+            const embedUrl = ytMatch ? ('https://www.youtube.com/embed/' + ytMatch[1]) : '';
+            videoBlockHtml =
+              (embedUrl ? '<div class="rounded-2xl overflow-hidden border border-slate-200 bg-black aspect-video"><iframe src="' + embedUrl + '" class="w-full h-full" allowfullscreen></iframe></div>' : '') +
+              '<a href="' + esc(/^https?:\/\//i.test(rawYt) ? rawYt : ('https://' + rawYt)) + '" target="_blank" rel="noreferrer" class="flex items-center justify-between p-4 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-900 font-bold text-sm"><span>🎬 فتح الفيديو في نافذة مستقلة</span><span>↗️</span></a>';
+          } else if (vidSrc) {
+            videoBlockHtml = '<div class="rounded-2xl overflow-hidden border border-slate-200 bg-black"><video src="' + vidSrc + '" controls playsinline preload="metadata" class="w-full max-h-96 mx-auto"></video></div>';
+          } else if (extVidUrl) {
+            videoBlockHtml = '<div class="rounded-2xl overflow-hidden border border-slate-200 bg-black"><video src="' + esc(extVidUrl) + '" controls playsinline preload="metadata" class="w-full max-h-96 mx-auto"></video></div>';
+          }
+        }
 
         container.innerHTML =
           '<div class="fixed inset-0 z-50 flex items-center justify-center ' + (isStandaloneMode ? 'bg-gradient-to-br from-slate-50 via-indigo-50 to-purple-50' : 'bg-slate-900/60 backdrop-blur-sm') + ' p-4 overflow-y-auto" onclick="' + closeAction + '">' +
@@ -2217,13 +2255,7 @@
                   '</div>'
                 ) : '') +
 
-                ((item.contentType === 'video' || item.contentType === 'multimedia') ? (
-                  vidSrc
-                    ? '<div class="rounded-2xl overflow-hidden border border-slate-200 bg-black"><video src="' + vidSrc + '" controls playsinline preload="metadata" class="w-full max-h-96 mx-auto"></video></div>'
-                    : item.externalMediaUrl
-                    ? '<a href="' + esc(item.externalMediaUrl) + '" target="_blank" rel="noreferrer" class="flex items-center justify-between p-4 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-900 font-bold text-sm"><span>🎬 فتح الفيديو التعليمي</span><span>↗️</span></a>'
-                    : ''
-                ) : '') +
+                ((item.contentType === 'video' || item.contentType === 'multimedia') ? videoBlockHtml : '') +
               '</div>' +
               '<div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">' +
                 '<span class="text-xs text-slate-500">الموقع في الدرس: ' + esc(item.locationLabel || 'متن الدرس') + '</span>' +
@@ -2245,13 +2277,23 @@
       const val = buildQRPayload(lesson, item, lesson.qrMode || 'auto', lesson.customBaseUrl || '');
       const imgEl = document.getElementById('modal-live-qr-img');
       const txtEl = document.getElementById('modal-live-qr-text');
+      const linkEl = document.getElementById('modal-live-qr-link');
+      const isUrl = /^https?:\/\//i.test(val);
       if (imgEl) {
         imgEl.setAttribute('data-qr-value', val);
         renderQRCanvases();
       }
       if (txtEl) {
-        txtEl.dir = /^https?:\/\//i.test(val) ? 'ltr' : 'rtl';
+        txtEl.dir = isUrl ? 'ltr' : 'rtl';
         txtEl.textContent = val;
+      }
+      if (linkEl) {
+        if (isUrl) {
+          linkEl.href = val;
+          linkEl.classList.remove('hidden');
+        } else {
+          linkEl.classList.add('hidden');
+        }
       }
     }
 
@@ -2372,18 +2414,18 @@
       }
       try {
         const compressed = await compressImageFile(file, 1000, 0.8);
-        updateItemField(itemId, { imageData: compressed, hostedMediaUrl: '' });
-        state.mediaLinkStatus[itemId] = 'uploading';
+        updateItemField(itemId, { imageData: compressed, hostedImageUrl: '' });
+        state.mediaLinkStatus[itemId + '_img'] = 'uploading';
         renderModals();
         showToast('تم رفع الصورة. جارٍ تجهيز رابط QR مباشر للهاتف...');
 
         const publicUrl = await uploadMediaToPublicHost(file);
         if (publicUrl) {
-          updateItemField(itemId, { hostedMediaUrl: publicUrl });
-          state.mediaLinkStatus[itemId] = 'ready';
-          showToast('تم ربط الصورة برابط QR مباشر! امسح الرمز بهاتفك الآن.');
+          updateItemField(itemId, { hostedImageUrl: publicUrl });
+          state.mediaLinkStatus[itemId + '_img'] = 'ready';
+          showToast('تم ربط الصورة بنجاح!');
         } else {
-          state.mediaLinkStatus[itemId] = 'error';
+          state.mediaLinkStatus[itemId + '_img'] = 'error';
         }
         if (state.editingItemId === itemId) renderModals();
         render();
@@ -2407,17 +2449,17 @@
         const isSmall = file.size < 650 * 1024;
         const vidUrl = isSmall ? reader.result : URL.createObjectURL(file);
         updateItemField(itemId, { videoData: vidUrl, videoName: file.name, hostedMediaUrl: '' });
-        state.mediaLinkStatus[itemId] = 'uploading';
+        state.mediaLinkStatus[itemId + '_vid'] = 'uploading';
         if (state.editingItemId === itemId) renderModals();
         showToast('تم تحميل الفيديو. جارٍ توليد رابط QR مباشر للهاتف...');
 
         const publicUrl = await uploadMediaToPublicHost(file);
         if (publicUrl) {
           updateItemField(itemId, { hostedMediaUrl: publicUrl });
-          state.mediaLinkStatus[itemId] = 'ready';
-          showToast('تم ربط الفيديو برابط QR مباشر! امسح الرمز بهاتفك.');
+          state.mediaLinkStatus[itemId + '_vid'] = 'ready';
+          showToast('تم ربط الفيديو بنجاح!');
         } else {
-          state.mediaLinkStatus[itemId] = 'error';
+          state.mediaLinkStatus[itemId + '_vid'] = 'error';
         }
         if (state.editingItemId === itemId) renderModals();
         render();
@@ -2760,10 +2802,13 @@
             explanation: decoded.exp || '',
             examples: decoded.ex || '',
             imageData: decoded.img || '',
-            hostedMediaUrl: decoded.img || '',
-            externalMediaUrl: decoded.img || '',
+            hostedImageUrl: decoded.img || '',
+            externalImageUrl: decoded.img || '',
+            hostedMediaUrl: decoded.vid || '',
+            externalMediaUrl: decoded.vid || '',
             imageTitle: decoded.it || '',
             imageDescription: decoded.id || '',
+            videoData: decoded.vid || '',
             videoName: decoded.vn || '',
             locationLabel: 'تم المسح عبر رمز QR'
           };
@@ -2786,6 +2831,17 @@
           state.publicStudentLesson = match;
           state.openedItemId = qItemId || null;
           state.isStandaloneItemScan = Boolean(qItemId);
+          state.viewMode = 'student';
+        } else {
+          state.publicStudentLesson = {
+            id: qLessonId,
+            title: 'جارٍ تحميل المحتوى التفاعلي...',
+            subject: 'الدراسات الاجتماعية',
+            grade: 'المرحلة الإعدادية',
+            blocks: [],
+            interactiveItems: [],
+            activities: []
+          };
           state.viewMode = 'student';
         }
       }
