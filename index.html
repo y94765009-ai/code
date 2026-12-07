@@ -954,17 +954,17 @@
         const directImgUrl = (item.externalImageUrl || item.hostedImageUrl || (type === 'image' ? (item.externalMediaUrl || item.hostedMediaUrl) : '') || '').trim();
         const directVidUrl = (item.externalMediaUrl || item.hostedMediaUrl || '').trim();
 
-        // 1. Video type with direct link -> opens video immediately
+        // 1. Video-only type with direct link -> opens video immediately
         if (type === 'video' && directVidUrl) {
           return /^https?:\/\//i.test(directVidUrl) ? directVidUrl : ('https://' + directVidUrl);
         }
-        // 2. Image type with direct link -> opens image immediately (unless it has extra title/description & hosted URL mode is active)
+        // 2. Image-only type with direct link -> opens image immediately (unless it has extra title/description & hosted URL mode is active)
         if (type === 'image' && directImgUrl && (useDirectText || (!item.imageTitle && !item.imageDescription))) {
           return /^https?:\/\//i.test(directImgUrl) ? directImgUrl : ('https://' + directImgUrl);
         }
 
-        // 3. Hosted / GitHub Pages / Custom Domain mode -> ALL types (text, image with details, video fallback, multimedia)
-        // generate a self-contained #qr=... URL that opens the standalone student card directly!
+        // 3. Hosted / GitHub Pages / Custom Domain mode -> ALL types (including multimedia with text + image + video)
+        // generate a self-contained #qr=... URL that opens the standalone student card showing ALL elements together!
         if (!useDirectText) {
           return buildSelfContainedItemUrl(lesson, item, customBaseUrl);
         }
@@ -983,15 +983,15 @@
         if (type === 'image' || type === 'multimedia') {
           if (item.imageTitle) lines.push('🖼️ ' + item.imageTitle);
           if (item.imageDescription) lines.push(item.imageDescription);
-          if (directImgUrl) lines.push('🔗 صورة: ' + directImgUrl);
+          if (directImgUrl) lines.push('🖼️ رابط الصورة: ' + directImgUrl);
         }
         if (type === 'video' || type === 'multimedia') {
           if (item.videoName) lines.push('🎬 فيديو: ' + item.videoName);
-          if (directVidUrl) lines.push('▶️ فيديو: ' + directVidUrl);
+          if (directVidUrl) lines.push('▶️ رابط الفيديو: ' + directVidUrl);
         }
         if (lines.length === 2 && item.originalText) lines.push(item.originalText);
         const combined = lines.filter(Boolean).join('\n');
-        return combined.length > 380 ? (combined.slice(0, 377) + '...') : combined;
+        return combined.length > 420 ? (combined.slice(0, 417) + '...') : combined;
       }
 
       // Master Lesson QR Code
@@ -2245,7 +2245,7 @@
           container.innerHTML = '';
           return;
         }
-        const imgSrc = item.imageData || item.hostedImageUrl || item.externalImageUrl || '';
+        const imgSrc = item.imageData || item.hostedImageUrl || item.externalImageUrl || (item.contentType === 'image' ? (item.hostedMediaUrl || item.externalMediaUrl) : '') || '';
         const vidSrc = item.videoData || item.hostedMediaUrl || '';
         const extVidUrl = item.externalMediaUrl || '';
         const isYouTube = /youtube\.com|youtu\.be/i.test(extVidUrl || vidSrc);
